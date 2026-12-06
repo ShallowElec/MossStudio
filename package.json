@@ -30,7 +30,7 @@
   },
   "devDependencies": {
     "@electron/packager": "^20.3.1",
-    "@eslint/js": "^9.39.5",
+    "@eslint/js": "^10.0.1",
     "eslint": "^10.16.0",
     "eslint-config-prettier": "^10.1.9",
     "eslint-plugin-react-hooks": "^7.1.1",
