@@ -13,6 +13,8 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@renderer/lib/api', () => ({
   call: (...args: unknown[]) => mocks.call(...args),
+  // The panel follows Events.modelsChanged so a background scan refreshes it in place.
+  onEvent: () => () => undefined,
 }))
 
 let ModelSourcesComponent: typeof import('@renderer/pages/models/ModelSources').ModelSources
