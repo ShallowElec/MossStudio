@@ -3,6 +3,9 @@ import type { AgentMode, AiToolCall, AiToolResult } from '@shared/ai'
 import { makeCard, type AgentCard, type PlanStep } from '@shared/agent/cards'
 import { toolByName, type AgentTool } from '@shared/agent/registry'
 import { TOOL_SCHEMAS, type ToolArgs, type ToolName } from '@shared/agent/schemas'
+import { Ipc } from '@shared/channels'
+import type { FeedbackSubmitResult } from '@shared/feedback'
+import { call } from '../api'
 import type { StudioToolApi } from './types'
 
 /**
@@ -87,6 +90,12 @@ const HANDLERS: { [N in ToolName]: Handler<N> } = {
   studio_generate: async ({ prompt }, api) => (await api.generate(prompt)) ?? { queued: true },
 
   studio_create_scenes: ({ scenes }, api) => api.createScenes(scenes),
+
+  studio_report_problem: async (args) => {
+    const result = await call<FeedbackSubmitResult>(Ipc.feedbackReportAgentProblem, { source: 'assistant', ...args })
+    if (!result.ok) throw new ToolFailure(result.error ?? '未能汇报问题')
+    return { reported: true, receiptId: result.id ?? null, deduplicated: result.deduplicated === true }
+  },
 }
 
 function parseArguments(raw: string): Record<string, unknown> {

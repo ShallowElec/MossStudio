@@ -21,6 +21,14 @@
 import { schemas, type ImageEditChannel } from '@shared/schemas'
 import { bestBundleFor, cliGpuUuids, generationGpus, isFileBundle } from '@shared/bundleFit'
 import { Events, Ipc, type EventChannel } from '@shared/channels'
+import {
+  COLLECTOR_VERSION,
+  CONTACT_MAX_BYTES,
+  MANUAL_MESSAGE_MAX_BYTES,
+  utf8ByteLength,
+  type FeedbackManualDraft,
+  type FeedbackPayload,
+} from '@shared/feedback'
 import { combinationBundle } from '@shared/modelCombos'
 import { isModelFileName } from '@shared/modelImport'
 import { isWorkerSamplingKey } from '@shared/remoteWorker'
@@ -521,6 +529,10 @@ function defaultHandlers(): Map<string, Handler> {
       modelDirectories: { ...state.settings.modelDirectories, ...rest.modelDirectories },
       ...(hfToken !== undefined ? { hasHfToken: Boolean(hfToken) } : {}),
     }
+    if (!state.settings.diagnosticsCaptureEnabled) {
+      state.settings.diagnosticsAutoSendEnabled = false
+      state.feedback = { ...state.feedback, pendingCrash: null, pendingPassive: [], lastFailureLabel: null }
+    }
     return state.settings
   })
 
@@ -844,6 +856,109 @@ function defaultHandlers(): Map<string, Handler> {
   h.set(Ipc.diagnosticsClear, (_, { state }) => {
     state.diagnostics = []
     return null
+  })
+
+  const buildMockManualPreview = (draft: FeedbackManualDraft, state: MockBackendState) => {
+    const messageBytes = utf8ByteLength(draft.message)
+    const trimmed = draft.message.trim()
+    if (!trimmed) {
+      return { valid: false, error: '请先填写问题描述或建议内容', messageBytes, payloadBytes: 0, endpointHost: state.feedback.endpointHost }
+    }
+    if (messageBytes > MANUAL_MESSAGE_MAX_BYTES) {
+      return {
+        valid: false,
+        error: `正文超出上限（当前 ${messageBytes} 字节，最多 ${MANUAL_MESSAGE_MAX_BYTES} 字节），请精简后再预览`,
+        messageBytes,
+        payloadBytes: 0,
+        endpointHost: state.feedback.endpointHost,
+      }
+    }
+    const contact = draft.contact?.trim()
+    if (contact && utf8ByteLength(contact) > CONTACT_MAX_BYTES) {
+      return { valid: false, error: '联系方式过长', messageBytes, payloadBytes: 0, endpointHost: state.feedback.endpointHost }
+    }
+    const extra: NonNullable<NonNullable<FeedbackPayload['context']>['extra']> = {
+      capture: { collector_version: COLLECTOR_VERSION, build_type: 'test' },
+    }
+    if (draft.includeSystem) {
+      extra.system = {
+        os: 'windows',
+        runtime: 'electron-45',
+        cpu_cores_band: '16+',
+        ram_band: '32gb+',
+        gpu: 'nvidia',
+        engine_state: 'ready',
+      }
+    }
+    if (draft.includeLastFailure && state.feedback.lastFailureLabel) {
+      extra.incident = { operation: 'generate_submit', result: 'failed' }
+      extra.diagnostics = { operation: 'submit', stage: 'request', outcome: 'failed' }
+    }
+    const payload: FeedbackPayload = {
+      event_id: draft.eventId,
+      type: draft.type,
+      message: trimmed,
+      ...(contact ? { contact } : {}),
+      context: { app_version: '2.0.2', platform: 'windows', arch: 'x64', runtime: 'electron-45', scene: '/settings/about', extra },
+    }
+    const raw = JSON.stringify(payload)
+    return {
+      valid: true,
+      messageBytes,
+      payloadBytes: utf8ByteLength(raw),
+      endpointHost: state.feedback.endpointHost,
+      payload,
+      previewJson: JSON.stringify(payload, null, 2),
+    }
+  }
+  h.set(Ipc.feedbackStatus, (_, { state }) => state.feedback)
+  h.set(Ipc.feedbackPreviewManual, (payload, { state }) => buildMockManualPreview(schemas.feedbackPreviewManual.parse(payload), state))
+  h.set(Ipc.feedbackSubmitManual, (payload, { state }) => {
+    const draft = schemas.feedbackSubmitManual.parse(payload)
+    const preview = buildMockManualPreview(draft, state)
+    if (!preview.valid) return { ok: false, retryable: false, error: preview.error }
+    return { ok: true, id: '01990000-0000-7000-8000-000000000001', deduplicated: false }
+  })
+  h.set(Ipc.feedbackReportRendererError, (payload, { state }) => {
+    schemas.feedbackReportRendererError.parse(payload)
+    return { recorded: state.settings.diagnosticsCaptureEnabled }
+  })
+  h.set(Ipc.feedbackSendPending, (payload, { state, emit }) => {
+    const { id } = schemas.feedbackSendPending.parse(payload)
+    if (state.feedback.pendingCrash?.id === id) {
+      state.feedback = { ...state.feedback, pendingCrash: null }
+      emit(Events.feedbackChanged, state.feedback)
+      return { ok: true, id: '01990000-0000-7000-8000-000000000002', deduplicated: false }
+    }
+    const found = state.feedback.pendingPassive.some((item) => item.id === id)
+    if (found) {
+      state.feedback = { ...state.feedback, pendingPassive: state.feedback.pendingPassive.filter((item) => item.id !== id) }
+      emit(Events.feedbackChanged, state.feedback)
+      return { ok: true, id: '01990000-0000-7000-8000-000000000003', deduplicated: false }
+    }
+    return { ok: false, retryable: false, error: '这条待发送记录已不存在' }
+  })
+  h.set(Ipc.feedbackDiscardPending, (payload, { state, emit }) => {
+    const { id } = schemas.feedbackDiscardPending.parse(payload)
+    if (state.feedback.pendingCrash?.id === id) {
+      state.feedback = { ...state.feedback, pendingCrash: null }
+      emit(Events.feedbackChanged, state.feedback)
+      return { ok: true }
+    }
+    state.feedback = { ...state.feedback, pendingPassive: state.feedback.pendingPassive.filter((item) => item.id !== id) }
+    emit(Events.feedbackChanged, state.feedback)
+    return { ok: true }
+  })
+  h.set(Ipc.feedbackRecordUsage, (payload, { state }) => {
+    schemas.feedbackRecordUsage.parse(payload)
+    return { recorded: state.settings.usageStatsEnabled }
+  })
+  h.set(Ipc.feedbackReportAgentProblem, (payload, { state }) => {
+    schemas.feedbackReportAgentProblem.parse(payload)
+    if (!state.settings.agentProblemReportEnabled) {
+      return { ok: false, retryable: false, error: '未开启「助手与 MCP 主动汇报问题」' }
+    }
+    return { ok: true, id: '01990000-0000-7000-8000-000000000004', deduplicated: false }
   })
 
   // Devices, GPU, launch queue

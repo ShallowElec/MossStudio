@@ -194,7 +194,17 @@ function ProblemsTab(): React.JSX.Element {
   }
   return (
     <div className="flex flex-col gap-1">
-      <div className="flex justify-end px-1 pb-1">
+      <div className="flex justify-end gap-2 px-1 pb-1">
+        <Button
+          tone="ghost"
+          size="xs"
+          onClick={() => {
+            closeActivity()
+            void navigate('/settings/about')
+          }}
+        >
+          问题反馈
+        </Button>
         <Button tone="ghost-danger" size="xs" onClick={() => setClearing(true)}>
           全部清除
         </Button>

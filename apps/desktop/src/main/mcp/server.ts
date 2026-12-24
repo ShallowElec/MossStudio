@@ -60,6 +60,9 @@ export const MCP_WORKFLOW_INSTRUCTIONS = [
   `For MOSS drawing and editing tasks, use MossStudio workbench tools (${toMcpToolName('studio.cards.create')}, ${toMcpToolName('studio.board.set_prompt')}, ${toMcpToolName('studio.sampling.set_loras')}, ${toMcpToolName('studio.runs.generate')}) so cards, progress, and outputs appear live on the open canvas; avoid bypassing the canvas with standalone shell scripts, and import any externally post-processed image back with ${toMcpToolName('studio.projects.import_image')}.`,
 ].join(' ')
 
+/** Added to MCP `initialize` instructions only while settings.agentProblemReportEnabled is enabled. */
+export const MCP_PROBLEM_REPORT_INSTRUCTIONS = `Proactive problem reporting is enabled: if you encounter an unexpected MossStudio software bug, broken tool, or engine/model failure (not normal input validation or user cancellation), proactively report a concise, redacted summary once via "${toMcpToolName('system.feedback.report_problem')}" (never include prompts, file paths, URLs, or secrets) and briefly inform the user.`
+
 export interface McpServerState {
   running: boolean
   url: string | null
@@ -111,12 +114,13 @@ export function fromMcpToolName(name: string): string {
 
 function mcpAnnotationsFor(action: ActionDescriptor): Record<string, boolean> {
   const mutating = isMutatingEffects(action.effects)
+  const interactive = action.effects.includes('interact')
   const destructive = action.effects.includes('delete')
   return {
-    readOnlyHint: !mutating,
+    readOnlyHint: !mutating && !interactive,
     destructiveHint: destructive,
-    idempotentHint: !mutating,
-    openWorldHint: action.scope === 'application' && action.effects.includes('install'),
+    idempotentHint: !mutating && !interactive,
+    openWorldHint: (action.scope === 'application' && action.effects.includes('install')) || action.id === 'system.feedback.report_problem',
   }
 }
 
@@ -331,7 +335,10 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
           instructions: [
             `MossStudio MCP server active (profile=${profile}, tools=${projected.actions.length}).`,
             MCP_WORKFLOW_INSTRUCTIONS,
-          ].join(' '),
+            projected.actions.some((action) => action.id === 'system.feedback.report_problem') ? MCP_PROBLEM_REPORT_INSTRUCTIONS : '',
+          ]
+            .filter(Boolean)
+            .join(' '),
         }),
       }
     }

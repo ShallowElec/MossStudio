@@ -5,7 +5,14 @@ import { request as httpRequest } from 'node:http'
 import { describe, expect, it, vi } from 'vitest'
 import { createBuiltinMainDispatcher, createBuiltinMainHandlers, createMainCapabilityDispatcher } from '../../../src/main/capabilities'
 import { sha256Text } from '@shared/capabilities'
-import { MCP_PROTOCOL_VERSION, createMcpServer, getActiveMcpServer, startMcpServer, stopMcpServer } from '../../../src/main/mcp/server'
+import {
+  MCP_PROBLEM_REPORT_INSTRUCTIONS,
+  MCP_PROTOCOL_VERSION,
+  createMcpServer,
+  getActiveMcpServer,
+  startMcpServer,
+  stopMcpServer,
+} from '../../../src/main/mcp/server'
 
 it('never accepts client approval or reuses client ids, and hashes the returned guide', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'moss-mcp-security-'))
@@ -159,6 +166,73 @@ describe('MCP server: who may connect and what they may call', () => {
       expect(refused.content![0]!.text).toContain('不在当前开放的工具里')
       expect((await rpc(server, 'tools/call', { name: 'models__control_adapters__list' })).result.isError).toBe(false)
     })
+  })
+
+  it('gates MCP problem-reporting instructions, tool, active skill, and /health skillDigest on agentProblemReportEnabled', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'moss-mcp-feedback-'))
+    let flag = false
+    const dispatcher = createMainCapabilityDispatcher({
+      mainHandlers: {
+        ...createBuiltinMainHandlers(),
+        'system.feedback.report_problem': async () => ({ reported: true, receiptId: 'mcp-1', deduplicated: false }),
+      },
+      readFlags: () => ({ agentProblemReportEnabled: flag }),
+    })
+    const server = await createMcpServer({ dispatcher, discoveryPath: join(dir, 'mcp-server.json') })
+    try {
+      const healthUrl = server.url.replace(/\/mcp$/, '/health')
+      const initOff = await rpc(server, 'initialize', { protocolVersion: MCP_PROTOCOL_VERSION })
+      expect(String(initOff.result.instructions)).not.toContain(MCP_PROBLEM_REPORT_INSTRUCTIONS)
+      const toolsOff = (await rpc(server, 'tools/list')).result.tools as Array<{ name: string }>
+      expect(toolsOff.some((tool) => tool.name === 'system__feedback__report_problem')).toBe(false)
+      const skillOff = (await rpc(server, 'resources/read', { uri: 'mossstudio://skill/active' })).result.contents as Array<{
+        text: string
+      }>
+      expect(skillOff[0]!.text).not.toContain('system.feedback.report_problem')
+      const refused = (await rpc(server, 'tools/call', { name: 'system__feedback__report_problem', arguments: {} })).result
+      expect(refused.isError).toBe(true)
+      const digestOff = (JSON.parse((await post(healthUrl, null, auth(server), 'GET')).body) as { skillDigest: string }).skillDigest
+
+      flag = true
+      const initOn = await rpc(server, 'initialize', { protocolVersion: MCP_PROTOCOL_VERSION })
+      expect(String(initOn.result.instructions)).toContain(MCP_PROBLEM_REPORT_INSTRUCTIONS)
+      const toolsOn = (await rpc(server, 'tools/list')).result.tools as Array<{
+        name: string
+        annotations?: Record<string, boolean>
+      }>
+      const reportTool = toolsOn.find((tool) => tool.name === 'system__feedback__report_problem')
+      expect(reportTool).toBeDefined()
+      expect(reportTool?.annotations).toEqual({
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      })
+      const skillOn = (await rpc(server, 'resources/read', { uri: 'mossstudio://skill/active' })).result.contents as Array<{
+        text: string
+      }>
+      expect(skillOn[0]!.text).toContain('system.feedback.report_problem')
+      const digestOn = (JSON.parse((await post(healthUrl, null, auth(server), 'GET')).body) as { skillDigest: string }).skillDigest
+      expect(digestOn).not.toBe(digestOff)
+
+      const called = (
+        await rpc(server, 'tools/call', {
+          name: 'system__feedback__report_problem',
+          arguments: {
+            category: 'tool_error',
+            summary: 'Broken MCP tool output',
+            operation: 'submit',
+            stage: 'response',
+            outcome: 'failed',
+          },
+        })
+      ).result
+      expect(called.isError).toBe(false)
+      expect(JSON.parse(called.content![0]!.text)).toEqual({ reported: true, receiptId: 'mcp-1', deduplicated: false })
+    } finally {
+      await server.stop()
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 
   it('drops a call still waiting for approval when the client hangs up', async () => {

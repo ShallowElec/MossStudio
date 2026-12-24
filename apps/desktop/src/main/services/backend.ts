@@ -12,11 +12,13 @@ import { importImageBytes, pruneProjectMasks, saveMask } from './studioAssets'
 import { getCatalog } from './models'
 import { listGallery, readGalleryFile } from './gallery'
 import { deleteProject, getProject, listProjects, saveProject } from './projects'
+import { recordPassiveFailure } from './feedback'
 import { getSettings } from './settings'
 
 let child: UtilityProcess | null = null
 let info: BackendInfo = { ready: false, url: null, token: null }
 let unsubscribe: (() => void) | null = null
+let stopping = false
 
 function handleRpc(message: Record<string, unknown>): void {
   const id = String(message['id'] ?? '')
@@ -78,6 +80,7 @@ function handleRpc(message: Record<string, unknown>): void {
 }
 
 export async function startBackend(): Promise<BackendInfo> {
+  stopping = false
   const token = randomBytes(24).toString('hex')
   const ready = new Promise<BackendInfo>((resolve) => {
     const timer = setTimeout(() => resolve({ ready: false, url: null, token: null, error: 'backend startup timeout' }), 8000)
@@ -108,7 +111,23 @@ export async function startBackend(): Promise<BackendInfo> {
       if (payload?.['type'] === 'rpc') handleRpc(payload)
     })
     child.on('exit', (code) => {
+      const unexpected = !stopping && code !== 0
       info = { ready: false, url: null, token: null, error: `backend exited (${code})` }
+      if (unexpected) {
+        recordPassiveFailure({
+          id: 'backend_exit',
+          label: '本地生成服务异常退出',
+          kind: 'backend_exit',
+          summary: `Local backend utility process exited (code ${code ?? 'unknown'})`,
+          operation: 'recover',
+          stage: 'recovery',
+          outcome: 'failed',
+          scene: 'backend',
+          flow: 'app',
+          step: 'local_backend',
+          reason: 'unknown',
+        })
+      }
       if (!info.ready) {
         clearTimeout(timer)
         resolve(info)
@@ -142,6 +161,7 @@ export function getBackendInfo(): BackendInfo {
 }
 
 export function stopBackend(): void {
+  stopping = true
   unsubscribe?.()
   unsubscribe = null
   try {

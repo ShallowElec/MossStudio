@@ -52,6 +52,7 @@ export const COMPACT_PROFILE_PACKS: readonly CapabilityId[] = [
   'models.catalog',
   'library.assets',
   'system.runtime',
+  'system.feedback',
   'remote.hosts',
 ]
 
@@ -66,6 +67,7 @@ export const MOSS_STANDARD_PROFILE_PACKS: readonly CapabilityId[] = [
   'models.catalog',
   'library.assets',
   'system.runtime',
+  'system.feedback',
   'remote.hosts',
   'skill.moss.standard',
 ]
@@ -82,6 +84,7 @@ export const MOSS_LAYOUT_PROFILE_PACKS: readonly CapabilityId[] = [
   'models.catalog',
   'library.assets',
   'system.runtime',
+  'system.feedback',
   'remote.hosts',
   'skill.moss.standard',
   'skill.moss.layout',

@@ -71,31 +71,35 @@ const PACK_ROWS: readonly PackRow[] = BUILTIN_CAPABILITY_REGISTRY.listPacks({ en
   isSkill: pack.id.startsWith('skill.'),
 }))
 
-export function listPackRows(imageEdit = false): readonly PackRow[] {
-  return PACK_ROWS.filter((row) => imageEdit || row.id !== 'image.edit')
+export function listPackRows(imageEdit = false, agentProblemReport = false): readonly PackRow[] {
+  return PACK_ROWS.filter((row) => (imageEdit || row.id !== 'image.edit') && (agentProblemReport || row.id !== 'system.feedback'))
 }
 
-const allPackIds = (imageEdit = false): CapabilityId[] => listPackRows(imageEdit).map((row) => row.id)
+const allPackIds = (imageEdit = false, agentProblemReport = false): CapabilityId[] =>
+  listPackRows(imageEdit, agentProblemReport).map((row) => row.id)
 // The guide packs are opt-in: the atomic and proposal-only projections leave them out, so the ticks do too.
-const toolPackIds = (imageEdit = false): CapabilityId[] =>
-  listPackRows(imageEdit)
+const toolPackIds = (imageEdit = false, agentProblemReport = false): CapabilityId[] =>
+  listPackRows(imageEdit, agentProblemReport)
     .filter((row) => !row.isSkill)
     .map((row) => row.id)
 
+const visiblePackIds = (packs: readonly CapabilityId[], imageEdit: boolean, agentProblemReport: boolean): CapabilityId[] =>
+  packs.filter((id) => (imageEdit || id !== 'image.edit') && (agentProblemReport || id !== 'system.feedback'))
+
 /** The packs a mode actually exposes, for the ticks in the pack list. */
-export function effectivePacks(state: ToolProfileState, imageEdit = false): readonly CapabilityId[] {
-  if (state.mode === 'custom') return state.packs.filter((id) => imageEdit || id !== 'image.edit')
-  if (state.mode === 'compact') return COMPACT_PACKS
-  if (state.mode === 'moss-standard') return MOSS_STANDARD_PACKS
-  if (state.mode === 'moss-layout') return MOSS_LAYOUT_PACKS
-  return toolPackIds(imageEdit)
+export function effectivePacks(state: ToolProfileState, imageEdit = false, agentProblemReport = false): readonly CapabilityId[] {
+  if (state.mode === 'custom') return visiblePackIds(state.packs, imageEdit, agentProblemReport)
+  if (state.mode === 'compact') return agentProblemReport ? [...COMPACT_PACKS, 'system.feedback'] : COMPACT_PACKS
+  if (state.mode === 'moss-standard') return visiblePackIds(MOSS_STANDARD_PACKS, imageEdit, agentProblemReport)
+  if (state.mode === 'moss-layout') return visiblePackIds(MOSS_LAYOUT_PACKS, imageEdit, agentProblemReport)
+  return toolPackIds(imageEdit, agentProblemReport)
 }
 
 /** Ticking a pack always lands in `custom`, starting from what the current mode showed. */
-export function togglePack(state: ToolProfileState, id: CapabilityId, imageEdit = false): ToolProfileState {
-  const current = effectivePacks(state, imageEdit)
+export function togglePack(state: ToolProfileState, id: CapabilityId, imageEdit = false, agentProblemReport = false): ToolProfileState {
+  const current = effectivePacks(state, imageEdit, agentProblemReport)
   const next = current.includes(id) ? current.filter((pack) => pack !== id) : [...current, id]
-  return { mode: 'custom', packs: allPackIds(imageEdit).filter((pack) => next.includes(pack)) }
+  return { mode: 'custom', packs: allPackIds(imageEdit, agentProblemReport).filter((pack) => next.includes(pack)) }
 }
 
 export function readToolProfile(): ToolProfileState {
@@ -106,7 +110,7 @@ export function readToolProfile(): ToolProfileState {
     if (raw && (PROFILE_ORDER as readonly string[]).includes(raw)) mode = raw as ToolProfileId
     const stored: unknown = JSON.parse(localStorage.getItem(TOOL_PACKS_KEY) ?? 'null')
     if (Array.isArray(stored)) {
-      const known = new Set<string>(allPackIds(true))
+      const known = new Set<string>(allPackIds(true, true))
       packs = stored.filter((id): id is CapabilityId => typeof id === 'string' && known.has(id))
     }
   } catch {
@@ -156,6 +160,7 @@ export function useToolFlags() {
     remoteHostsEnabled: s?.remoteHostsEnabled === true,
     workerHostsEnabled: s?.remoteHostsEnabled === true && s.workerHostsEnabled === true,
     externalImageEditEnabled: s?.externalAgentsEnabled === true && s.externalImageEditEnabled === true,
+    agentProblemReportEnabled: s?.agentProblemReportEnabled === true,
   }
 }
 /** The tool Skill matching a profile, built from the same registry the MCP server serves. */
@@ -198,9 +203,10 @@ export function CollabToolbar({
   const copyText = useCopyText()
   const toast = useToast()
   const flags = useToolFlags(),
-    imageEdit = flags.externalImageEditEnabled
-  const rows = listPackRows(imageEdit)
-  const ticked = new Set(effectivePacks(profile, imageEdit))
+    imageEdit = flags.externalImageEditEnabled,
+    agentProblemReport = flags.agentProblemReportEnabled
+  const rows = listPackRows(imageEdit, agentProblemReport)
+  const ticked = new Set(effectivePacks(profile, imageEdit, agentProblemReport))
 
   return (
     <Popover
@@ -249,7 +255,11 @@ export function CollabToolbar({
                 </option>
               ))}
             </Select>
-            <Button size="xs" tone="ghost" onClick={() => onProfileChange({ mode: 'custom', packs: allPackIds(imageEdit) })}>
+            <Button
+              size="xs"
+              tone="ghost"
+              onClick={() => onProfileChange({ mode: 'custom', packs: allPackIds(imageEdit, agentProblemReport) })}
+            >
               全选
             </Button>
             <Button size="xs" tone="ghost" onClick={() => onProfileChange({ mode: 'custom', packs: [...COMPACT_PACKS] })}>
@@ -262,7 +272,7 @@ export function CollabToolbar({
               <Checkbox
                 key={row.id}
                 checked={ticked.has(row.id)}
-                onCheckedChange={() => onProfileChange(togglePack(profile, row.id, imageEdit))}
+                onCheckedChange={() => onProfileChange(togglePack(profile, row.id, imageEdit, agentProblemReport))}
                 label={row.title}
                 description={row.isSkill ? '给 Agent 的写法指南' : `${row.actionCount} 项动作`}
                 className="gap-2 rounded-md px-2 py-1.5"

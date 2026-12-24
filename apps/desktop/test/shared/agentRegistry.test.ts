@@ -121,6 +121,7 @@ describe('agent tools', () => {
     expect(toolByName('studio_add_layer')!.summarize({ label: 'character', caption: 'Luo Tianyi' })).toBe('人物「Luo Tianyi」')
     expect(toolByName('studio_set_sampler')!.summarize({ width: 1024, height: 1024, steps: 8 })).toBe('参数 1024×1024 · 8 步')
     expect(toolByName('studio_ask_user')!.summarize({ question: '构图用哪种？' })).toBe('问：构图用哪种？')
+    expect(toolByName('studio_report_problem')!.summarize({ summary: '出图超时' })).toBe('汇报问题：出图超时')
     expect(toolByName('nothing_here')).toBeUndefined()
   })
 })
@@ -130,9 +131,12 @@ describe('resolveToolset', () => {
     expect(resolveToolset({ toolsSupported: false })).toEqual([])
   })
 
-  it('mounts the canvas and ask tools on the Studio, and never the writes elsewhere', () => {
-    expect(resolveToolset().map((item) => item.name)).toEqual([...AGENT_TOOL_NAMES])
-    expect(resolveToolset({ page: 'studio' })).toHaveLength(AGENT_TOOLS.length)
+  it('mounts the canvas and ask tools on the Studio, keeps problem reporting opt-in, and never mounts writes elsewhere', () => {
+    const defaultStudioNames = AGENT_TOOL_NAMES.filter((name) => name !== 'studio_report_problem')
+    expect(resolveToolset().map((item) => item.name)).toEqual(defaultStudioNames)
+    expect(resolveToolset({ page: 'studio' })).toHaveLength(AGENT_TOOLS.length - 1)
+    expect(resolveToolset({ page: 'studio', agentProblemReport: true }).map((item) => item.name)).toEqual([...AGENT_TOOL_NAMES])
+
     const elsewhere = resolveToolset({ page: 'models' })
     expect(elsewhere.some((item) => item.pack === 'canvas.write')).toBe(false)
     expect(elsewhere.map((item) => item.name)).toEqual([
@@ -141,6 +145,14 @@ describe('resolveToolset', () => {
       'studio_read_canvas',
       'studio_ask_user',
       'studio_ask_approval',
+    ])
+    expect(resolveToolset({ page: 'models', agentProblemReport: true }).map((item) => item.name)).toEqual([
+      'studio_read_context',
+      'studio_select_canvas',
+      'studio_read_canvas',
+      'studio_ask_user',
+      'studio_ask_approval',
+      'studio_report_problem',
     ])
   })
 

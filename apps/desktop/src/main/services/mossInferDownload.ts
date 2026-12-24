@@ -58,7 +58,9 @@ import {
 } from '@shared/enginePackages'
 import { engineStampName, parseEngineStamp } from '@shared/engineUpdate'
 import { refreshGpuInventory } from './devices'
+import { recordPassiveFailure } from './feedback'
 import { activateWhenAllowed, type ActivationGate } from '../lib/engineActivation'
+import { httpStatusClass } from '@shared/feedback'
 
 /**
  * Downloads the MossInfer engine package from the upstream repo mossimage-cpp/mossimage.cpp
@@ -78,6 +80,7 @@ const API = `https://api.github.com/repos/${REPO}`
 let current: MossInferDownloadState | null = null
 let controller: AbortController | null = null
 let operationInProgress = false
+let lastOperationChunkRetries = 0
 
 function publish(patch: Partial<MossInferDownloadState> & { phase: MossInferDownloadState['phase'] }): void {
   if (!current) return
@@ -274,6 +277,7 @@ async function downloadTo(
   totalHint: number,
   settings: Settings,
   onProgress: (bytes: number, total: number, note?: string) => void = publishProgress,
+  onChunkRetry?: (retryIndex: number) => void,
 ): Promise<string> {
   const part = `${target}.part`
   const candidates = candidateUrls(url, settings)
@@ -350,6 +354,7 @@ async function downloadTo(
             break
           } catch (error) {
             if (controller?.signal.aborted) throw new Error('已取消下载')
+            if (attempt > 0) onChunkRetry?.(attempt)
             lastError = error instanceof Error ? error : new Error(String(error))
           }
         }
@@ -816,7 +821,9 @@ async function downloadAndStage(
   const workDir = join(paths.mossinfer(), 'downloads')
   mkdirSync(workDir, { recursive: true })
   const downloadPath = join(workDir, `${source.stamp}.download`)
-  const digest = await downloadTo(source.url, downloadPath, source.token, source.totalHint, settings)
+  const digest = await downloadTo(source.url, downloadPath, source.token, source.totalHint, settings, publishProgress, (attempt) => {
+    lastOperationChunkRetries = Math.max(lastOperationChunkRetries, attempt)
+  })
 
   publish({ phase: 'verifying', bytes: source.totalHint, percent: 100 })
   let archivePath = downloadPath
@@ -956,6 +963,8 @@ export async function downloadMossInfer(request: EngineDownloadRequest): Promise
   const operationController = new AbortController()
   controller = operationController
   operationInProgress = true
+  lastOperationChunkRetries = 0
+  const startedAt = Date.now()
   const packageIds = request.packages.map(enginePackageId)
   current = {
     channel,
@@ -1067,12 +1076,35 @@ export async function downloadMossInfer(request: EngineDownloadRequest): Promise
       pendingStagingDir = undefined
     }
     const failedPhase = current?.phase
+    const aborted = operationController.signal.aborted
+    const errorText = error instanceof Error ? error.message : String(error)
     publish({
-      phase: operationController.signal.aborted ? 'canceled' : 'error',
+      phase: aborted ? 'canceled' : 'error',
       ...(installed.length ? { packages: installed } : {}),
-      ...(failedPhase && !operationController.signal.aborted ? { failedPhase } : {}),
-      error: operationController.signal.aborted ? undefined : error instanceof Error ? error.message : String(error),
+      ...(failedPhase && !aborted ? { failedPhase } : {}),
+      error: aborted ? undefined : errorText,
     })
+    if (!aborted) {
+      const httpMatch = /HTTP\s+(\d{3})/.exec(errorText)
+      const statusClass = httpMatch ? httpStatusClass(Number(httpMatch[1])) : undefined
+      const isTimeout = /timeout|超时|ETIMEDOUT/i.test(errorText)
+      recordPassiveFailure({
+        id: 'engine_download',
+        label: '引擎下载或安装失败',
+        kind: isTimeout ? 'engine_download_timeout' : 'engine_download_failed',
+        summary: `MossInfer engine ${failedPhase ?? 'install'} failed`,
+        operation: 'load',
+        stage: failedPhase === 'downloading' || failedPhase === 'querying' ? 'request' : 'prepare',
+        outcome: isTimeout ? 'timeout' : 'failed',
+        statusClass,
+        durationMs: Date.now() - startedAt,
+        ...(lastOperationChunkRetries > 0 ? { retryCount: Math.min(5, lastOperationChunkRetries) } : {}),
+        scene: '/settings/devices',
+        flow: 'engine',
+        step: failedPhase ?? 'install',
+        reason: isTimeout ? 'timeout' : statusClass === '5xx' ? 'server' : 'network',
+      })
+    }
   } finally {
     operationInProgress = false
     if (controller === operationController) controller = null

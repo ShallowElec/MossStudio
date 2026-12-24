@@ -198,11 +198,13 @@ const cases = {
       '拆成区域 defaults': { gbcProviderId: null, gbcVersionId: null },
       '助手和漫画 model': { languageProviderId: 'provider-1' },
       '助手和漫画 default': { languageProviderId: null },
+      'agent problem reporting toggle': { agentProblemReportEnabled: true },
       'Moss Bot settings': { mossBotEnabled: true, mossBotProviderId: 'provider-2', mossBotOmpPath: '/opt/bin/omp' },
       'Moss Bot defaults': { mossBotEnabled: false, mossBotProviderId: null, mossBotOmpPath: null },
     },
     rejects: {
       'non-boolean tool hub switch': { toolHubEnabled: 'true' },
+      'non-boolean agent problem report': { agentProblemReportEnabled: 'yes' },
       'unknown theme': { theme: 'blue' },
       'null theme': { theme: null },
       'concurrency 0': { modelDownloadConcurrency: 0 },
@@ -1197,6 +1199,141 @@ const cases = {
       'uppercase scheme': { url: 'HTTPS://example.com' },
     },
   },
+
+  feedbackPreviewManual: {
+    valid: {
+      eventId: '01990000-0000-4000-8000-000000000001',
+      type: 'bug',
+      message: '启动后窗口空白',
+      includeSystem: false,
+      includeLastFailure: false,
+    },
+    accepts: {
+      'with optional contact and context': {
+        eventId: '01990000-0000-4000-8000-000000000001',
+        type: 'idea',
+        message: '建议支持快捷键',
+        contact: 'user@example.test',
+        includeSystem: true,
+        includeLastFailure: true,
+      },
+    },
+    rejects: {
+      'bad eventId': { eventId: 'not-a-uuid', type: 'bug', message: 'hi', includeSystem: false, includeLastFailure: false },
+      'unknown type': {
+        eventId: '01990000-0000-4000-8000-000000000001',
+        type: 'crash',
+        message: 'hi',
+        includeSystem: false,
+        includeLastFailure: false,
+      },
+    },
+  },
+
+  feedbackSubmitManual: {
+    valid: {
+      eventId: '01990000-0000-4000-8000-000000000002',
+      type: 'other',
+      message: '反馈说明',
+      includeSystem: false,
+      includeLastFailure: false,
+    },
+    rejects: {
+      'missing message': {
+        eventId: '01990000-0000-4000-8000-000000000002',
+        type: 'bug',
+        includeSystem: false,
+        includeLastFailure: false,
+      },
+    },
+  },
+
+  feedbackReportRendererError: {
+    valid: {
+      source: 'error_boundary',
+      kind: 'TypeError',
+      summary: 'Cannot render canvas card',
+    },
+    accepts: {
+      'with diagnostics metadata': {
+        source: 'generate_submit',
+        kind: 'generate_submit_timeout',
+        summary: 'Studio generation submit timed out',
+        scene: '/studio',
+        operation: 'submit',
+        stage: 'request',
+        outcome: 'timeout',
+        statusClass: '5xx',
+        durationMs: 60_000,
+      },
+    },
+    rejects: {
+      'unknown source': { source: 'other', kind: 'Error', summary: 'boom' },
+      'empty summary': { source: 'window_error', kind: 'Error', summary: '' },
+    },
+  },
+
+  feedbackSendPending: {
+    valid: { id: 'pending-1' },
+    rejects: { 'empty id': { id: '' } },
+  },
+
+  feedbackDiscardPending: {
+    valid: { id: 'pending-1' },
+    rejects: { 'empty id': { id: '' } },
+  },
+
+  feedbackRecordUsage: {
+    valid: { flow: 'setup', outcome: 'ok' },
+    accepts: {
+      'generate failed': { flow: 'generate', outcome: 'failed' },
+      'export cancelled': { flow: 'export', outcome: 'cancelled' },
+    },
+    rejects: {
+      'unknown flow': { flow: 'unknown', outcome: 'ok' },
+      'unknown outcome': { flow: 'setup', outcome: 'started' },
+    },
+  },
+
+  feedbackReportAgentProblem: {
+    valid: {
+      source: 'assistant',
+      category: 'tool_error',
+      summary: 'Studio tool returned malformed JSON',
+      operation: 'submit',
+      stage: 'response',
+      outcome: 'failed',
+    },
+    accepts: {
+      'mcp with details': {
+        source: 'mcp',
+        category: 'engine_error',
+        summary: 'MossInfer server exited unexpectedly during job',
+        operation: 'load',
+        stage: 'request',
+        outcome: 'timeout',
+        details: 'Observed after switching model bundle',
+      },
+    },
+    rejects: {
+      'unknown source': {
+        source: 'user',
+        category: 'bug',
+        summary: 'boom',
+        operation: 'submit',
+        stage: 'request',
+        outcome: 'failed',
+      },
+      'empty summary': {
+        source: 'assistant',
+        category: 'bug',
+        summary: '   ',
+        operation: 'submit',
+        stage: 'request',
+        outcome: 'failed',
+      },
+    },
+  },
 } satisfies Record<keyof Schemas, SchemaCase>
 
 const schemaFor = (name: keyof Schemas) => schemas[name] as unknown as z.ZodType
@@ -1228,6 +1365,13 @@ const STRICT = new Set<keyof Schemas>([
   'agentHubSend',
   'agentHubResolveApproval',
   'capabilitiesExecute',
+  'feedbackPreviewManual',
+  'feedbackSubmitManual',
+  'feedbackReportRendererError',
+  'feedbackSendPending',
+  'feedbackDiscardPending',
+  'feedbackRecordUsage',
+  'feedbackReportAgentProblem',
 ])
 
 describe('schemas table', () => {

@@ -121,6 +121,11 @@ export function settingsFixture(patch: Partial<Settings> = {}): Settings {
     gbcDetector: 'owlv2',
     gbcLanguage: 'auto',
     engineAutoUpdate: true,
+    diagnosticsConsentAsked: false,
+    diagnosticsCaptureEnabled: false,
+    diagnosticsAutoSendEnabled: false,
+    usageStatsEnabled: false,
+    agentProblemReportEnabled: false,
     ...patch,
   }
 }

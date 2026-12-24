@@ -6,6 +6,7 @@ import { useApp } from '../../store'
 import { Advanced, Button, cn, Group, IconButton, LoadingRow, Row, Section, StatusDot, useCopyText } from '../../components/ui'
 import { SectionBody } from './fields'
 import { diagnosticsReport } from './diagnosticsReport'
+import { FeedbackSection } from './FeedbackSection'
 import { UninstallRow } from './UninstallRow'
 import { useAppInfo } from './useAppInfo'
 
@@ -60,6 +61,7 @@ export function AboutSection(): React.JSX.Element {
             </Button>
           </Row>
         </Group>
+        <FeedbackSection />
       </Section>
 
       <Group>

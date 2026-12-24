@@ -299,6 +299,16 @@ export interface Settings {
   gbcLanguage: GbcLanguage
   /** Keep the inference engine on the latest release of its channel automatically. */
   engineAutoUpdate: boolean
+  /** Whether the first-launch feedback & diagnostics consent dialog has been completed. */
+  diagnosticsConsentAsked: boolean
+  /** Opt-in local capture of redacted passive failures and crash recovery markers. */
+  diagnosticsCaptureEnabled: boolean
+  /** Opt-in background automatic submission of redacted passive failure summaries. */
+  diagnosticsAutoSendEnabled: boolean
+  /** Opt-in anonymous hosted usage counts (launches and terminal flow counts only). */
+  usageStatsEnabled: boolean
+  /** Opt-in prompt & tool allowing built-in assistant and MCP CLI agents to report app problems. */
+  agentProblemReportEnabled: boolean
 }
 
 export type GpuSelection = 'auto' | { uuid: string }

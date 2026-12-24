@@ -7,6 +7,7 @@ import { codedError } from '../lib/codedError'
 import { showOpenDialogFor, showSaveDialogFor } from '../lib/dialogs'
 import { isInside } from '../lib/paths'
 import { galleryRoots } from './gallery'
+import { recordUsageFeature } from './feedback'
 import { GALLERY_IMAGE_EXT, sidecarPath, sidecarsToTrash } from './galleryMeta'
 
 /**
@@ -62,15 +63,22 @@ export async function savePictureAs(sender: Electron.WebContents, file: string):
   })
   if (result.canceled || !result.filePath) return null
   const typed = resolve(result.filePath)
-  if (extname(typed)) {
-    // The save dialog already asked before replacing a file that is there.
-    if (typed !== real) await copyFile(real, typed)
-    return { path: typed }
+  try {
+    if (extname(typed)) {
+      // The save dialog already asked before replacing a file that is there.
+      if (typed !== real) await copyFile(real, typed)
+      recordUsageFeature('export', 'ok')
+      return { path: typed }
+    }
+    // Some Linux dialogs keep the name as typed; the dialog never asked about the name with the extension, so never replace it.
+    const target = `${typed}.${ext}`
+    await copyFile(real, target, constants.COPYFILE_EXCL)
+    recordUsageFeature('export', 'ok')
+    return { path: target }
+  } catch (error) {
+    recordUsageFeature('export', 'failed')
+    throw error
   }
-  // Some Linux dialogs keep the name as typed; the dialog never asked about the name with the extension, so never replace it.
-  const target = `${typed}.${ext}`
-  await copyFile(real, target, constants.COPYFILE_EXCL)
-  return { path: target }
 }
 
 /** `name.png`, then `name-2.png`, `name-3.png`… */
@@ -164,6 +172,7 @@ export async function exportPictures(
     }
     onProgress({ done: exported + failed, total })
   }
+  if (total > 0) recordUsageFeature('export', failed > 0 ? 'failed' : 'ok')
   return { folder, exported, failed }
 }
 

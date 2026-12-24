@@ -1,4 +1,6 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react'
+import { Ipc } from '@shared/channels'
+import { call } from '../lib/api'
 import { Button } from './ui'
 
 interface State {
@@ -17,6 +19,16 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, State> {
   componentDidCatch(error: Error, info: ErrorInfo): void {
     this.setState({ componentStack: info.componentStack ?? null })
     console.error('[clover] renderer error', error, info.componentStack)
+    const scene = window.location.hash.replace(/^#/, '').split('?')[0] || '/studio'
+    void call(Ipc.feedbackReportRendererError, {
+      source: 'error_boundary',
+      kind: error.name || 'Error',
+      summary: error.message || 'Renderer component error',
+      scene,
+      operation: 'render',
+      stage: 'render',
+      outcome: 'failed',
+    }).catch(() => undefined)
   }
 
   render(): ReactNode {
@@ -34,6 +46,15 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, State> {
         <div className="flex gap-2">
           <Button tone="primary" size="md" onClick={() => window.location.reload()}>
             重新加载
+          </Button>
+          <Button
+            size="md"
+            onClick={() => {
+              window.location.hash = '#/settings/about'
+              window.location.reload()
+            }}
+          >
+            前往问题反馈
           </Button>
           <Button size="md" onClick={() => void navigator.clipboard.writeText(details).catch(() => undefined)}>
             复制错误信息

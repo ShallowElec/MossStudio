@@ -20,7 +20,7 @@ The 助手 button in the title bar opens the right sidebar, which it shares with
 
 ## 3. What the model sees
 
-Every message carries the project as it is at send time: `lib/agentTools.ts` `formatStudioContext(readStudioSnapshot())` lists every canvas (id, title, kind, size, job state, which one is selected) and then the selected canvas's description and regions in order. The system prompt (`main/services/ai.ts` `SYSTEM_PROMPT`) adds `TOOL_RULES` and the `MODE_RULES` of the conversation's mode from `shared/agent/registry.ts`. A turn runs at most `MAX_TOOL_ROUNDS` (4) rounds of tool calls and streams `AiStreamEvent`s to the panel. An ask card ends the turn as soon as it is attached.
+Every message carries the project as it is at send time: `lib/agentTools.ts` `formatStudioContext(readStudioSnapshot())` lists every canvas (id, title, kind, size, job state, which one is selected) and then the selected canvas's description and regions in order. The system prompt (`main/services/ai.ts` `SYSTEM_PROMPT`) adds `TOOL_RULES`, the `MODE_RULES` of the conversation's mode, and (only while `Settings.agentProblemReportEnabled` in 设置 › 关于 › 助手与 MCP 主动汇报问题 is on) `AGENT_PROBLEM_REPORT_RULES` from `shared/agent/registry.ts`. A turn runs at most `MAX_TOOL_ROUNDS` (4) rounds of tool calls and streams `AiStreamEvent`s to the panel. An ask card ends the turn as soon as it is attached.
 
 ## 4. The tool rack
 
@@ -28,12 +28,12 @@ Every message carries the project as it is at send time: `lib/agentTools.ts` `fo
 | --- | --- | --- |
 | Parameters | `shared/agent/schemas.ts` (`TOOL_SCHEMAS`) | One zod object per tool; `ToolName` and `ToolArgs` are inferred from it |
 | Registry | `shared/agent/registry.ts` (`AGENT_TOOLS`) | Per tool: `title` (Chinese, for the chat line), `pack`, `risk` (`read`, `write`, `run`, `ask`), `requires` (`editable`), `description` for the model, `summarize(args)` |
-| Provider list | `toolDefinitions(resolveToolset({ page: 'studio' }))` in `main/ipc.ts` | JSON Schema from `z.toJSONSchema`, without `$schema` |
+| Provider list | `toolDefinitions(resolveToolset({ page: 'studio', agentProblemReport }))` in `main/ipc.ts` | JSON Schema from `z.toJSONSchema`, without `$schema` |
 | Handlers | `renderer/src/lib/agent/executor.ts` (`HANDLERS`) | One per `ToolName`; the table is exhaustive, so a tool without a handler fails to compile |
 | Studio API | `renderer/src/lib/agent/types.ts` (`StudioToolApi`), implemented in `StudioPage.tsx` | `state`, `readContext`, `snapshot`, `readCanvas`, `setPrompt`, `setSampler`, `addLayer`, `addTextLayer`, `updateLayer`, `removeLayer`, `createScenes`, `selectCanvas`, `generate`, `problems`, and `oneStep`, which makes a turn's board changes one undo step (section 7) |
 | Bridge | `lib/agentTools.ts` (`installStudioToolBridge`) | `Events.aiToolCall` from main (`AiToolCallRequest`, which names the turn in `turnId`) runs `executeStudioTool`; the result goes back through `Ipc.aiToolResult` |
 
-`resolveToolset` mounts `canvas.read` and `ask` everywhere, `canvas.write` and `storyboard` on the Studio only, and nothing when the provider cannot call tools. The `library` pack exists as a name only (section 11).
+`resolveToolset` mounts `canvas.read` and `ask` everywhere, `canvas.write` and `storyboard` on the Studio only, `feedback` (`studio_report_problem`) only when `agentProblemReport` is true, and nothing when the provider cannot call tools. `Ipc.aiChat` intercepts `studio_report_problem` in main so it submits redacted reports directly (also in 审批 mode). The `library` pack exists as a name only (section 11).
 
 | Tool | 标题 | Pack, risk | Does | Refused when |
 | --- | --- | --- | --- | --- |
@@ -50,6 +50,7 @@ Every message carries the project as it is at send time: `lib/agentTools.ts` `fo
 | `studio_remove_layer` | 删除区域 | `canvas.write`, write | Deletes region `index` | no such index |
 | `studio_generate` | 开始生成 | `canvas.write`, run | Optionally writes a description, then starts the run | whatever blocks 生成 |
 | `studio_create_scenes` | 建一套画面 | `storyboard`, write | Builds one 画面 per scene (title, description, size, regions, texts) in free board spots and selects the last (`canvases.ts` `sceneCanvas`) | never |
+| `studio_report_problem` | 汇报软件问题 | `feedback`, read | Submits a redacted MossStudio software bug report to shitfind via `reportAgentProblem` in main (deduplicated and capped at 5 per session) | while 设置 › 关于 › 助手与 MCP 主动汇报问题 is off, or after 5 distinct reports in one session |
 
 Precheck (`renderer/src/lib/agent/executor.ts` `precheck`): a tool with `requires: ['editable']` fails with 先在画布上选中一个画面 when nothing is selected and 选中的是生成结果，不能修改；请先复制成新画面 when a result is. Arguments are parsed with the tool's own schema; a bad field fails with 参数不对：`path` and the reason.
 

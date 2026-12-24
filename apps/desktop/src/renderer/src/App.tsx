@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react'
 import { HashRouter, useLocation, useNavigate } from 'react-router-dom'
-import { Events } from '@shared/channels'
+import { Events, Ipc } from '@shared/channels'
 import type { Diagnostic } from '@shared/types'
-import { onEvent } from './lib/api'
+import { call, onEvent } from './lib/api'
 import { useShell } from './lib/shell'
 import type { WindowIntent } from './lib/windows'
 import { useApp } from './store'
 import { ErrorBoundary } from './components/ErrorBoundary'
+import { DiagnosticsConsentModal } from './components/feedback/DiagnosticsConsentModal'
 import { ImageLightbox } from './components/common/ImageLightbox'
 import { ModelImportHost } from './components/ModelImport'
 import { ToastProvider, cn, useToast } from './components/ui'
@@ -93,6 +94,45 @@ function useDiagnosticToasts(): void {
   )
 }
 
+/** Attaches global window error listeners only while passive capture is enabled; removes them on revoke. */
+function usePassiveRendererErrorCapture(enabled: boolean): void {
+  useEffect(() => {
+    if (!enabled) return
+    const currentScene = (): string => window.location.hash.replace(/^#/, '').split('?')[0] || '/studio'
+    const onError = (event: ErrorEvent): void => {
+      const err = event.error instanceof Error ? event.error : null
+      void call(Ipc.feedbackReportRendererError, {
+        source: 'window_error',
+        kind: err?.name || 'Error',
+        summary: err?.message || event.message || 'Unhandled window error',
+        scene: currentScene(),
+        operation: 'render',
+        stage: 'render',
+        outcome: 'failed',
+      }).catch(() => undefined)
+    }
+    const onRejection = (event: PromiseRejectionEvent): void => {
+      const reason = event.reason
+      const err = reason instanceof Error ? reason : null
+      void call(Ipc.feedbackReportRendererError, {
+        source: 'unhandled_rejection',
+        kind: err?.name || 'UnhandledRejection',
+        summary: err?.message || String(reason ?? 'Unhandled promise rejection'),
+        scene: currentScene(),
+        operation: 'render',
+        stage: 'render',
+        outcome: 'failed',
+      }).catch(() => undefined)
+    }
+    window.addEventListener('error', onError)
+    window.addEventListener('unhandledrejection', onRejection)
+    return () => {
+      window.removeEventListener('error', onError)
+      window.removeEventListener('unhandledrejection', onRejection)
+    }
+  }, [enabled])
+}
+
 function StudioShell(): React.JSX.Element {
   const location = useLocation()
   const navigate = useNavigate()
@@ -100,6 +140,7 @@ function StudioShell(): React.JSX.Element {
   const openActivity = useShell((state) => state.openActivity)
   useWindowIntents()
   useDiagnosticToasts()
+  usePassiveRendererErrorCapture(settings?.diagnosticsCaptureEnabled === true)
   useExternalAgentBridge(settings?.externalAgentsEnabled === true)
 
   const pathname = location.pathname
@@ -127,6 +168,7 @@ function StudioShell(): React.JSX.Element {
             <SetupPage />
           </ErrorBoundary>
         </main>
+        <DiagnosticsConsentModal />
       </div>
     )
   }
@@ -148,6 +190,7 @@ function StudioShell(): React.JSX.Element {
       </div>
       <ModelImportHost />
       <ImageLightbox key={pathname} />
+      <DiagnosticsConsentModal />
     </div>
   )
 }

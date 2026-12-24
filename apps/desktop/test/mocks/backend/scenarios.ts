@@ -9,6 +9,7 @@ import type { MangaSeries } from '@shared/manga/model'
 import type { AiConversationInfo, AiProviderInfo, AiToolCall } from '@shared/ai'
 import type { PendingCapabilityApproval } from '@shared/agentHub'
 import type { GbcJobSnapshot, GbcParseResult, GbcStatus } from '@shared/gbc'
+import type { FeedbackStatusInfo } from '@shared/feedback'
 import type { UpdaterState } from '@shared/update'
 import { cliEngineFeatures } from '@shared/cliEngine'
 import type { EngineAssetList, EngineMachine } from '@shared/engineChoice'
@@ -174,6 +175,8 @@ export interface MockBackendState {
   agents: MockAgentsState
   /** Remembered LoRA trigger words (lora-profiles.json). */
   loraProfiles: LoraProfile[]
+  /** Shitfind feedback / passive diagnostics status as reported by feedback:status. */
+  feedback: FeedbackStatusInfo
   /** 看图拆区域: whether GBC runs, its versions, and what reading a picture finds. */
   gbc: {
     status: GbcStatus
@@ -229,8 +232,10 @@ export type MachineScenario =
 
 /** Fresh state for a scenario; `patch` replaces top-level keys. */
 export function scenario(name: ScenarioName = 'ready', patch: Partial<MockBackendState> = {}): MockBackendState {
+  // Existing scenarios start past the first-launch consent modal; consent tests override diagnosticsConsentAsked: false.
+  const scenarioSettings = (override: Partial<Settings>): Settings => settingsFixture({ diagnosticsConsentAsked: true, ...override })
   const base: MockBackendState = {
-    settings: settingsFixture({ onboardingState: 'completed' }),
+    settings: scenarioSettings({ onboardingState: 'completed' }),
     env: envReportFixture(),
     update: updaterStateFixture(),
     catalog: catalogFixture({ installed: SFT_BUNDLE_IDS }),
@@ -276,10 +281,18 @@ export function scenario(name: ScenarioName = 'ready', patch: Partial<MockBacken
     training: trainingStateFixture(),
     agents: agentsStateFixture(),
     loraProfiles: [],
+    feedback: {
+      configured: true,
+      endpointHost: 'shitfind.com',
+      usageConfigured: true,
+      pendingCrash: null,
+      pendingPassive: [],
+      lastFailureLabel: null,
+    },
   }
 
   const firstRun = (): Partial<MockBackendState> => ({
-    settings: settingsFixture({ onboardingState: 'pending' }),
+    settings: scenarioSettings({ onboardingState: 'pending' }),
     catalog: catalogFixture(),
     engineReadiness: engineMissingFixture(),
     engineVersions: [],
@@ -309,18 +322,18 @@ export function scenario(name: ScenarioName = 'ready', patch: Partial<MockBacken
     }),
     /** Engine ready but none of the bundle's weights are present. */
     engineInstalledModelMissing: () => ({
-      settings: settingsFixture({ onboardingState: 'active' }),
+      settings: scenarioSettings({ onboardingState: 'active' }),
       catalog: catalogFixture(),
     }),
     /** Engine ready on an RTX 5090 (the only kind that runs NVFP4), no model downloaded yet. */
     modelMissingRtx50: () => ({
-      settings: settingsFixture({ onboardingState: 'completed' }),
+      settings: scenarioSettings({ onboardingState: 'completed' }),
       catalog: catalogFixture(),
       gpuInventory: gpuInventoryFixture([GPU_RTX_5090()]),
     }),
     /** Two components installed, the DiT interrupted mid-download. */
     modelPartiallyDownloaded: () => ({
-      settings: settingsFixture({ onboardingState: 'active' }),
+      settings: scenarioSettings({ onboardingState: 'active' }),
       catalog: catalogFixture({ installed: ['qwen35-encoder', 'flux2-vae-small'], partial: ['moss-sft-dit'] }),
     }),
     /** Engine and the recommended bundle installed. */
@@ -397,12 +410,12 @@ export function scenario(name: ScenarioName = 'ready', patch: Partial<MockBacken
     lowDisk: () => ({ ...firstRun(), diskFree: { [FIXTURE_MODELS_PATH]: 12 * GiB } }),
     /** 训练 on, nothing for it here yet: the base model and the trainer still to get. */
     trainingNotPrepared: () => ({
-      settings: settingsFixture({ onboardingState: 'completed', trainingEnabled: true }),
+      settings: scenarioSettings({ onboardingState: 'completed', trainingEnabled: true }),
       training: trainingStateFixture({ readiness: trainingNotPreparedFixture() }),
     }),
     /** 训练 on, on a computer without an NVIDIA card. */
     trainingBlocked: () => ({
-      settings: settingsFixture({ onboardingState: 'completed', trainingEnabled: true }),
+      settings: scenarioSettings({ onboardingState: 'completed', trainingEnabled: true }),
       training: trainingStateFixture({ readiness: trainingBlockedFixture() }),
     }),
     /** 训练 on and ready, with trainings in every state (one running). */
@@ -412,7 +425,7 @@ export function scenario(name: ScenarioName = 'ready', patch: Partial<MockBacken
       // The LoRA the finished trainings saved are in 模型, as main registers them.
       const trained = rest.projects.flatMap((project) => (project.adapterId ? [trainedAdapterFixture(project.id, project.name)] : []))
       return {
-        settings: settingsFixture({ onboardingState: 'completed', trainingEnabled: true }),
+        settings: scenarioSettings({ onboardingState: 'completed', trainingEnabled: true }),
         catalog: { ...catalog, adapters: [...catalog.adapters, ...trained] },
         jobs,
         training: trainingStateFixture(rest),
@@ -420,7 +433,7 @@ export function scenario(name: ScenarioName = 'ready', patch: Partial<MockBacken
     },
     /** 外部 Agent on: Codex connected with one conversation, Codex registered, Claude Code without its CLI, one request waiting. */
     externalAgents: () => ({
-      settings: settingsFixture({ onboardingState: 'completed', externalAgentsEnabled: true }),
+      settings: scenarioSettings({ onboardingState: 'completed', externalAgentsEnabled: true }),
       agents: agentsStateFixture({
         backends: [
           { id: 'dsh-desktop', label: 'DSH Desktop', kind: 'dsh-desktop', available: false, connected: false },
@@ -480,7 +493,7 @@ export function scenario(name: ScenarioName = 'ready', patch: Partial<MockBacken
     }),
     /** 远程主机 and Worker 远程主机 on, with one Worker host that has two LoRA (one registered, with a trigger word). */
     workerHost: () => ({
-      settings: settingsFixture({ onboardingState: 'completed', remoteHostsEnabled: true, workerHostsEnabled: true }),
+      settings: scenarioSettings({ onboardingState: 'completed', remoteHostsEnabled: true, workerHostsEnabled: true }),
       hosts: [
         sshHostFixture({
           id: 'worker-1',

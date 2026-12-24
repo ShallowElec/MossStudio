@@ -16,6 +16,7 @@ import { confirmHealth } from '../install'
 import { readInstallRecord, updateInstallRecord } from '../install/record'
 import { getRunContext } from '../install/runContext'
 import { getSettings, updateSettings } from '../services/settings'
+import { recordPassiveFailure } from '../services/feedback'
 import { readBusySnapshot } from './busySources'
 import { updateContext } from './context'
 import { armAppHealth, type HealthWindow } from './health'
@@ -75,6 +76,23 @@ function getRuntime(): UpdateRuntime {
     },
     assertFreeSpace: (path, bytes) => assertFreeSpace(path, bytes, '更新'),
     log: (line) => console.log(line),
+    onFailure: (failure) =>
+      recordPassiveFailure({
+        id: failure.id,
+        label: failure.id === 'update_rollback' ? '新版本启动失败已回滚' : '应用更新下载失败',
+        kind: failure.kind,
+        summary: failure.summary,
+        operation: failure.id === 'update_rollback' ? 'recover' : 'load',
+        stage: failure.stage,
+        outcome: failure.outcome,
+        durationMs: failure.durationMs,
+        retryCount: failure.retryCount,
+        statusClass: failure.statusClass,
+        scene: '/settings/updates',
+        flow: 'update',
+        step: failure.id === 'update_rollback' ? 'startup_rollback' : 'download_asset',
+        reason: failure.outcome === 'timeout' ? 'timeout' : failure.statusClass === '5xx' ? 'server' : 'network',
+      }),
   })
   return runtime
 }

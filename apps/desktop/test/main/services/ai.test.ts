@@ -1,6 +1,7 @@
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { AGENT_PROBLEM_REPORT_RULES } from '@shared/agent/registry'
 import type { AiProviderKind, AiStreamEvent, AiToolCall, AiToolDefinition, AiToolResult } from '@shared/ai'
 import { useTempDataRoot } from '@test/helpers/tempDir'
 
@@ -47,6 +48,7 @@ function run(
   api: Awaited<ReturnType<typeof load>>,
   input: Parameters<Awaited<ReturnType<typeof load>>['chat']>[0],
   toolResult: AiToolResult | ((call: AiToolCall) => AiToolResult) = { ok: true, content: '{"ok":1}' },
+  extra: { agentProblemReportEnabled?: boolean } = {},
 ) {
   const events: AiStreamEvent[] = []
   const calls: AiToolCall[] = []
@@ -59,6 +61,7 @@ function run(
       return typeof toolResult === 'function' ? toolResult(call) : toolResult
     },
     tools,
+    agentProblemReportEnabled: extra.agentProblemReportEnabled,
   })
   return { promise, events, calls, turns }
 }
@@ -294,6 +297,16 @@ Work in the user's language, but prompts and captions stay in English.
 Prefer doing over describing: when the user asks for a change, call the studio_* tools so the workbench actually changes, then summarise what you changed in one or two sentences.
 `),
     ).toBe(true)
+    expect(system).not.toContain(AGENT_PROBLEM_REPORT_RULES)
+  })
+
+  it('appends proactive problem reporting prompt rules only when agentProblemReportEnabled is true', async () => {
+    const { api, id } = await provider('openai')
+    replies.push(() => Response.json({ choices: [{ message: { content: '好', tool_calls: [] } }] }))
+    await run(api, { providerId: id, message: 'x' }, undefined, { agentProblemReportEnabled: true }).promise
+    const system = (requests[0]!.body['messages'] as Array<{ content: string }>)[0]!.content
+    expect(system).toContain(AGENT_PROBLEM_REPORT_RULES)
+    expect(system).toContain('studio_report_problem')
   })
 
   it('handles non-streaming JSON replies', async () => {
