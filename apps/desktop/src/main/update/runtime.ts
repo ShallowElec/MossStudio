@@ -89,6 +89,16 @@ export interface UpdateHost {
   progressIntervalMs?: number
   tempDir?: string
   log?: (message: string) => void
+  onFailure?: (failure: {
+    id: 'update_download' | 'update_rollback'
+    kind: string
+    summary: string
+    stage: 'request' | 'recovery'
+    outcome: 'failed' | 'timeout'
+    durationMs?: number
+    retryCount?: number
+    statusClass?: '4xx' | '5xx'
+  }) => void
 }
 
 /**
@@ -300,6 +310,13 @@ export class UpdateRuntime {
     if (!version || noticed.includes(version)) return
     this.host.saveSettings({ noticedFailedUpdates: [...noticed, version].slice(-50) })
     this.host.log?.(`[update] ${version} did not start and was rolled back to ${this.host.version}`)
+    this.host.onFailure?.({
+      id: 'update_rollback',
+      kind: 'update_start_rollback',
+      summary: 'New app version failed startup health check and rolled back',
+      stage: 'recovery',
+      outcome: 'failed',
+    })
     this.state = { ...this.state, failedNotice: true }
   }
 
@@ -593,8 +610,23 @@ export class UpdateRuntime {
         this.set({ phase: 'available', progress: null, error: null })
         return
       }
-      this.host.log?.(`[update] ${message(error)}`)
-      this.set({ phase: 'error', progress: null, error: message(error) })
+      const errMsg = message(error)
+      this.host.log?.(`[update] ${errMsg}`)
+      this.set({ phase: 'error', progress: null, error: errMsg })
+      const httpMatch = /HTTP\s+(\d{3})/.exec(errMsg)
+      const status = httpMatch ? Number(httpMatch[1]) : undefined
+      const statusClass = status && status >= 400 && status <= 499 ? '4xx' : status && status >= 500 && status <= 599 ? '5xx' : undefined
+      const isTimeout = /timeout|超时/i.test(errMsg)
+      this.host.onFailure?.({
+        id: 'update_download',
+        kind: isTimeout ? 'update_download_timeout' : 'update_download_failed',
+        summary: 'App update download failed after retries',
+        stage: 'request',
+        outcome: isTimeout ? 'timeout' : 'failed',
+        durationMs: Math.max(0, this.now() - started),
+        retryCount: 2,
+        statusClass,
+      })
     }
   }
 

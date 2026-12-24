@@ -69,6 +69,7 @@ import { applyAppUserModelId } from './install/identity'
 import { acquireAppLock } from './install/singleInstance'
 import { scanEnvironment } from './services/env'
 import { getSettings, updateSettings } from './services/settings'
+import { initFeedbackService, recordPassiveFailure, recordUsageFeature, recordUsageLaunch, stopFeedbackService } from './services/feedback'
 import { onTrainingJobEnded } from './services/training/run'
 import { armUpdateHealth, installPendingAtStart, startUpdater, stopUpdater, updaterSummary } from './update'
 import { downloadCustomModel, getCatalog, listDownloads } from './services/models'
@@ -1976,6 +1977,32 @@ exit 0
 
     // macOS: an update downloaded last time installs now, before the first window.
     if (await installPendingAtStart()) return
+    initFeedbackService(getSettings())
+    recordUsageLaunch()
+    onJobCompleted((job) => {
+      if (job.kind === 'training' || job.mode === 'simulate') return
+      recordUsageFeature('generate', job.state === 'succeeded' ? 'ok' : job.state === 'canceled' ? 'cancelled' : 'failed')
+      if (job.state !== 'failed') return
+      const code = job.error?.code ?? 'E_ENGINE'
+      // Skip expected input or unsupported-capability validation errors.
+      if (code === 'E_INPUT' || code === 'E_NOT_SUPPORTED') return
+      const startIso = job.runStartedAt ?? job.startedAt
+      const durationMs = job.endedAt && startIso ? Math.max(0, Date.parse(job.endedAt) - Date.parse(startIso)) : undefined
+      recordPassiveFailure({
+        id: 'generate_job',
+        label: '图片生成失败',
+        kind: code,
+        summary: `Inference job failed (${code} at ${job.stage || 'run'})`,
+        operation: 'submit',
+        stage: job.stage === 'load' ? 'prepare' : 'response',
+        outcome: code === 'E_TIMEOUT' ? 'timeout' : 'failed',
+        durationMs,
+        scene: '/studio',
+        flow: 'generate',
+        step: job.stage || 'run',
+        reason: code === 'E_TIMEOUT' ? 'timeout' : 'unknown',
+      })
+    })
     armUpdateHealth()
     createAppWindow('studio')
     void refreshGpuInventory()
@@ -2010,6 +2037,7 @@ app.on('before-quit', (event) => {
   stopEngineRequests()
   closeAllSshTerminals()
   stopUpdater()
+  stopFeedbackService()
   stopBackend()
   // Agent children (taskkill on Windows), worker jobs and tunnels end before the app does, within a bounded budget.
   void (async () => {

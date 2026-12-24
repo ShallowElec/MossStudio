@@ -8,6 +8,7 @@ import { paths } from '../lib/paths'
 import { engineReadiness } from './engineReadiness'
 import { localEngineVersions } from './engines'
 import { getMossInferDownloadState, listMossInferReleases } from './mossInferDownload'
+import { recordPassiveFailure } from './feedback'
 import { installEnginePlan } from './enginePlan'
 import { getSettings } from './settings'
 import { listJobs } from './supervisor'
@@ -222,7 +223,21 @@ async function tick(): Promise<void> {
     if (result === 'updated' || result === 'failed') console.log(`[engine-auto-update] ${result}`)
   } catch (error) {
     // Offline or rate-limited: try again at the next interval.
-    console.warn('[engine-auto-update]', error instanceof Error ? error.message : error)
+    const msg = error instanceof Error ? error.message : String(error)
+    console.warn('[engine-auto-update]', msg)
+    recordPassiveFailure({
+      id: 'engine_auto_update',
+      label: '后台检查引擎更新失败',
+      kind: /timeout|超时/i.test(msg) ? 'engine_auto_update_timeout' : 'engine_auto_update_failed',
+      summary: 'Background engine auto-update check failed',
+      operation: 'load',
+      stage: 'request',
+      outcome: /timeout|超时/i.test(msg) ? 'timeout' : 'failed',
+      scene: 'background',
+      flow: 'engine',
+      step: 'auto_update_check',
+      reason: /timeout|超时/i.test(msg) ? 'timeout' : 'network',
+    })
   } finally {
     running = false
     if (timer) schedule(next)

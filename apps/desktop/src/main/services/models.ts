@@ -16,6 +16,8 @@ import { emit } from '../lib/events'
 import { paths } from '../lib/paths'
 import { assertFreeSpace, freeSpace, nearestExisting } from '../lib/disk'
 import { codedError } from '../lib/codedError'
+import { httpStatusClass } from '@shared/feedback'
+import { recordPassiveFailure } from './feedback'
 import { writeFileAtomic } from '../lib/atomicWrite'
 import { missingPlace, modelPathKey } from '../lib/localPath'
 import { getLastNetwork } from './network'
@@ -1044,17 +1046,40 @@ async function beginDownload(kind: 'model' | 'adapter', entry: ModelEntry | Adap
   installing.add(entry.id)
   touch(task, {})
   const completion = (async () => {
+    const startedAt = Date.now()
     try {
       if (kind === 'model') await runModelDownload(task, entry as ModelEntry, settings, controller.signal)
       else await runAdapterDownload(task, entry as AdapterEntry, settings, controller.signal)
       touch(task, { state: 'done', bytes: task.totalBytes, speedBps: 0, currentFile: undefined })
     } catch (error) {
-      if (task.state !== 'paused')
+      if (task.state !== 'paused') {
+        const message = error instanceof Error ? error.message : String(error)
         touch(task, {
           state: 'error',
           speedBps: 0,
-          error: error instanceof Error ? error.message : String(error),
+          error: message,
         })
+        if (!controller.signal.aborted) {
+          const httpMatch = /HTTP\s+(\d{3})/.exec(message)
+          const statusClass = httpMatch ? httpStatusClass(Number(httpMatch[1])) : undefined
+          const isTimeout = /timeout|超时|ETIMEDOUT/i.test(message)
+          recordPassiveFailure({
+            id: 'model_download',
+            label: '模型下载失败',
+            kind: isTimeout ? 'model_download_timeout' : 'model_download_failed',
+            summary: `Model ${kind} download failed`,
+            operation: 'load',
+            stage: 'request',
+            outcome: isTimeout ? 'timeout' : 'failed',
+            statusClass,
+            durationMs: Date.now() - startedAt,
+            scene: '/models',
+            flow: 'model',
+            step: 'download_file',
+            reason: isTimeout ? 'timeout' : statusClass === '5xx' ? 'server' : 'network',
+          })
+        }
+      }
     } finally {
       if (controllers.get(id) === controller) controllers.delete(id)
       installing.delete(entry.id)

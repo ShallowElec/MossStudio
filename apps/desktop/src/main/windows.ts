@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { Events } from '@shared/channels'
 import { uiZoomFactor, type UiScale } from '@shared/uiScale'
 import { applyAppDetails } from './install/identity'
+import { recordPassiveFailure } from './services/feedback'
 import { getSettings } from './services/settings'
 
 export type WindowKind = 'studio'
@@ -133,6 +134,20 @@ export function createAppWindow(kind: WindowKind, show = true): BrowserWindow {
   })
   win.webContents.on('render-process-gone', (_event, details) => {
     console.error('[renderer:gone]', details.reason, details.exitCode)
+    if (details.reason === 'clean-exit' || details.reason === 'killed') return
+    recordPassiveFailure({
+      id: `renderer_gone_${details.reason.replaceAll('-', '_')}`,
+      label: '界面进程异常退出',
+      kind: 'renderer_gone',
+      summary: `Renderer process gone (${details.reason})`,
+      operation: 'render',
+      stage: 'render',
+      outcome: 'failed',
+      scene: kind,
+      flow: 'app',
+      step: 'renderer_process',
+      reason: 'unknown',
+    })
   })
 
   win.webContents.setWindowOpenHandler(({ url }) => {

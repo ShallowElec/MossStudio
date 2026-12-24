@@ -79,6 +79,11 @@ export const DEFAULT_SETTINGS: Settings = {
   gbcDetector: 'owlv2',
   gbcLanguage: 'auto',
   engineAutoUpdate: true,
+  diagnosticsConsentAsked: false,
+  diagnosticsCaptureEnabled: false,
+  diagnosticsAutoSendEnabled: false,
+  usageStatsEnabled: false,
+  agentProblemReportEnabled: false,
 }
 
 let cache: Settings | null = null
@@ -155,6 +160,11 @@ export function getSettings(): Settings {
       }
     }
     cache.externalImageEditEnabled = parsed.externalImageEditEnabled === true
+    cache.diagnosticsConsentAsked = parsed.diagnosticsConsentAsked === true
+    cache.diagnosticsCaptureEnabled = parsed.diagnosticsCaptureEnabled === true
+    cache.diagnosticsAutoSendEnabled = cache.diagnosticsCaptureEnabled && parsed.diagnosticsAutoSendEnabled === true
+    cache.usageStatsEnabled = parsed.usageStatsEnabled === true
+    cache.agentProblemReportEnabled = parsed.agentProblemReportEnabled === true
     migrateLegacyEngineSettings(cache, parsed as Record<string, unknown>)
     // MossInfer 2.0 (server protocol 2) removed the auto tier: load requires
     // reference | high | turbo. Map legacy configs to the recommended default.
@@ -319,6 +329,7 @@ export function updateSettings(patch: Partial<Settings>): Settings {
   }
   next.hasHfToken = hasHfToken()
   next.hasGithubToken = hasGithubToken() || plainGithubToken !== null
+  if (!next.diagnosticsCaptureEnabled) next.diagnosticsAutoSendEnabled = false
   delete (next as Settings & { githubToken?: unknown }).githubToken
   atomicWriteJson(paths.settings(), persisted(next))
   cache = next

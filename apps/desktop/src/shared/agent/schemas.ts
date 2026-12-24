@@ -149,6 +149,29 @@ export const TOOL_SCHEMAS = {
       .max(12)
       .describe('One to twelve pictures, in the order they should be made.'),
   }),
+
+  studio_report_problem: z.strictObject({
+    category: z
+      .enum(['bug', 'tool_error', 'engine_error', 'model_error', 'ui_error', 'other'])
+      .describe('Fixed category of the MossStudio software issue observed.'),
+    summary: z
+      .string()
+      .trim()
+      .min(1)
+      .max(512)
+      .describe('Concise, redacted one-line technical summary of the bug. Never include user prompts, file paths, URLs, or secrets.'),
+    operation: z
+      .enum(['load', 'submit', 'save', 'retry', 'render', 'recover', 'boot', 'resume'])
+      .describe('Fixed operation type where the problem occurred.'),
+    stage: z.enum(['prepare', 'request', 'response', 'render', 'recovery']).describe('Fixed stage where the problem occurred.'),
+    outcome: z.enum(['failed', 'timeout', 'cancelled']).describe('Terminal failure outcome.'),
+    details: z
+      .string()
+      .trim()
+      .max(1024)
+      .optional()
+      .describe('Optional short redacted technical note without prompts, paths, URLs, or credentials.'),
+  }),
 } as const
 
 export type ToolName = keyof typeof TOOL_SCHEMAS

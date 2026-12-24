@@ -256,6 +256,22 @@ export const Ipc = {
   diagnosticsList: 'diagnostics:list',
   diagnosticsDismiss: 'diagnostics:dismiss',
   diagnosticsClear: 'diagnostics:clear',
+  /** Feedback & passive diagnostics status (src/main/services/feedback.ts). */
+  feedbackStatus: 'feedback:status',
+  /** Build an exact redacted JSON preview of a manual feedback draft without sending. */
+  feedbackPreviewManual: 'feedback:preview-manual',
+  /** Submit a reviewed manual feedback draft (reuses eventId on manual retry). */
+  feedbackSubmitManual: 'feedback:submit-manual',
+  /** Record a redacted renderer-side failure when passive capture is enabled. */
+  feedbackReportRendererError: 'feedback:report-renderer-error',
+  /** User-confirmed send of a frozen passive failure or crash recovery report. */
+  feedbackSendPending: 'feedback:send-pending',
+  /** Discard a pending passive failure or crash recovery report without sending. */
+  feedbackDiscardPending: 'feedback:discard-pending',
+  /** Record an anonymous terminal flow count for a renderer-driven flow (setup). */
+  feedbackRecordUsage: 'feedback:record-usage',
+  /** Submit a redacted MossStudio problem report initiated by the built-in assistant or MCP agent. */
+  feedbackReportAgentProblem: 'feedback:report-agent-problem',
   galleryList: 'gallery:list',
   galleryItem: 'gallery:item',
   galleryReveal: 'gallery:reveal',
@@ -350,6 +366,8 @@ export const Events = {
   job: 'event:job',
   jobLog: 'event:job-log',
   diagnostic: 'event:diagnostic',
+  /** FeedbackStatusInfo whenever pending passive/crash reports change. */
+  feedbackChanged: 'event:feedback-changed',
   /** `{ maximized }` when the window is maximized or restored (frameless title bar). */
   windowState: 'event:window-state',
   /** UpdaterState, on every change of the update runtime (progress throttled). */

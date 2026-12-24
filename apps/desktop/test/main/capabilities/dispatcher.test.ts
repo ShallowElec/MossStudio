@@ -158,18 +158,42 @@ describe('main/capabilities dispatcher and audit trail', () => {
     expect(change).toHaveBeenCalledOnce()
   })
 
-  it('binds a main-process handler for every target=main action across all 18 built-in packs', () => {
+  it('binds a main-process handler for every target=main action across all 19 built-in packs', () => {
     const registry = createBuiltinCapabilityRegistry()
     const handlers = createBuiltinMainHandlers()
     const mainActions = registry
-      .listActions({ enabledFlags: { gbcEnabled: true, trainingEnabled: true, externalImageEditEnabled: true } })
+      .listActions({
+        enabledFlags: { gbcEnabled: true, trainingEnabled: true, externalImageEditEnabled: true, agentProblemReportEnabled: true },
+      })
       .filter((action) => action.target === 'main')
 
-    expect(ALL_CAPABILITY_PACKS.length).toBe(18)
+    expect(ALL_CAPABILITY_PACKS.length).toBe(19)
     expect(mainActions.length).toBeGreaterThanOrEqual(50)
     for (const action of mainActions) {
       expect(typeof handlers[action.id], `missing main handler for ${action.id}`).toBe('function')
     }
+  })
+
+  it('refuses system.feedback.report_problem while agentProblemReportEnabled is off', async () => {
+    const report = vi.fn(() => ({ ok: true }))
+    const dispatcher = createMainCapabilityDispatcher({
+      mainHandlers: { 'system.feedback.report_problem': report },
+      readFlags: () => ({}),
+    })
+    const result = await dispatcher.execute({
+      name: 'system.feedback.report_problem',
+      arguments: {
+        category: 'bug',
+        summary: 'Unexpected failure',
+        operation: 'submit',
+        stage: 'response',
+        outcome: 'failed',
+      },
+      source: 'external-agent',
+    })
+    expect(result.ok).toBe(false)
+    expect(JSON.parse(result.content).error).toContain('未开启')
+    expect(report).not.toHaveBeenCalled()
   })
 
   it('executes main-targeted actions headlessly, enforces feature flags and policy floors, and persists JSONL audit records', async () => {

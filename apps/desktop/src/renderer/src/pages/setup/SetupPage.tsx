@@ -199,6 +199,9 @@ export function SetupPage(): React.JSX.Element {
   async function leave(state: Settings['onboardingState'], to: string): Promise<void> {
     setLeaving(true)
     try {
+      if (state === 'dismissed') {
+        void call(Ipc.feedbackRecordUsage, { flow: 'setup', outcome: 'cancelled' }).catch(() => undefined)
+      }
       await saveSettings({ onboardingState: state })
       void navigate(to, { replace: true })
     } catch (error) {
@@ -222,6 +225,7 @@ export function SetupPage(): React.JSX.Element {
   useEffect(() => {
     if (view.phase !== 'done' || finishing.current) return
     finishing.current = true
+    void call(Ipc.feedbackRecordUsage, { flow: 'setup', outcome: 'ok' }).catch(() => undefined)
     void saveSettings({ onboardingState: 'completed' })
       .then(() => {
         if (sawRunning.current) toast.push('模型准备好了，可以生成了', 'success')
@@ -232,6 +236,15 @@ export function SetupPage(): React.JSX.Element {
         toast.push(errorText(error), 'error')
       })
   }, [view.phase, saveSettings, navigate, toast])
+
+  const lastFailedStepId = useRef<string | null>(null)
+  useEffect(() => {
+    const id = failedStep?.id ?? null
+    if (id && id !== lastFailedStepId.current) {
+      void call(Ipc.feedbackRecordUsage, { flow: 'setup', outcome: 'failed' }).catch(() => undefined)
+    }
+    lastFailedStepId.current = id
+  }, [failedStep?.id])
 
   // Picked up after a restart (the engine still installing, the model never started): carry on.
   // A part that failed stays failed, with its reason and 重试, instead of being retried unseen.

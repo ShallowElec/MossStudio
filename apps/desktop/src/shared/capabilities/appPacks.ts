@@ -278,6 +278,30 @@ export const APP_ACTION_SCHEMAS = {
       .optional()
       .describe('Optional explicit pack allowlist when profile is custom.'),
   }),
+
+  // ---- system.feedback ----
+  'system.feedback.report_problem': z.strictObject({
+    category: z
+      .enum(['bug', 'tool_error', 'engine_error', 'model_error', 'ui_error', 'other'])
+      .describe('Fixed category of the MossStudio software issue observed.'),
+    summary: z
+      .string()
+      .trim()
+      .min(1)
+      .max(512)
+      .describe('Concise, redacted one-line technical summary of the bug. Never include user prompts, file paths, URLs, or secrets.'),
+    operation: z
+      .enum(['load', 'submit', 'save', 'retry', 'render', 'recover', 'boot', 'resume'])
+      .describe('Fixed operation type where the problem occurred.'),
+    stage: z.enum(['prepare', 'request', 'response', 'render', 'recovery']).describe('Fixed stage where the problem occurred.'),
+    outcome: z.enum(['failed', 'timeout', 'cancelled']).describe('Terminal failure outcome.'),
+    details: z
+      .string()
+      .trim()
+      .max(1024)
+      .optional()
+      .describe('Optional short redacted technical note without prompts, paths, URLs, or credentials.'),
+  }),
 } as const
 
 export type AppActionId = keyof typeof APP_ACTION_SCHEMAS
@@ -1400,6 +1424,46 @@ export const APP_CAPABILITY_PACKS: readonly BuiltinCapabilityPack[] = [
           '## Runtime and Audit Trail',
           '- Ask the engine what it supports (`system.engine.features`) instead of assuming GPU or sampler capabilities.',
           '- Every capability call is recorded in the audit trail and can be inspected via `system.audit.recent`.',
+        ].join('\n'),
+      },
+    ],
+  },
+  {
+    protocolVersion: CAPABILITY_PROTOCOL_VERSION,
+    id: 'system.feedback',
+    title: '主动汇报软件问题',
+    version: '1.0.0',
+    featureFlag: 'agentProblemReportEnabled',
+    requiresPacks: [],
+    actions: [
+      {
+        id: 'system.feedback.report_problem',
+        legacyAlias: 'studio_report_problem',
+        title: '汇报 MossStudio 故障',
+        description:
+          'Proactively report a redacted MossStudio software bug, broken MCP tool, or engine/model failure encountered during this session (only exposed when the user opted in). Skip expected input validation mistakes or user cancellations, and never include user prompts, file paths, URLs, or credentials.',
+        inputSchema: APP_ACTION_SCHEMAS['system.feedback.report_problem'],
+        target: 'main',
+        scope: 'application',
+        effects: ['interact'],
+        policyFloor: 'auto',
+        requires: [],
+        headless: 'supported',
+        summarize: (args) => `汇报问题：${short(text(args.summary) || text(args.category) || '软件故障', 24)}`,
+      },
+    ],
+    contexts: [],
+    skills: [
+      {
+        id: 'system.skill.feedback',
+        requiresActions: ['system.feedback.report_problem'],
+        order: 88,
+        audience: ['tools', 'resources'],
+        markdown: [
+          '## Proactive Problem Reporting (Opt-in Enabled)',
+          '- The user has enabled proactive problem reporting (`agentProblemReportEnabled`).',
+          '- When you hit an unexpected MossStudio bug, broken MCP tool, engine/model error, or stuck job (not expected validation errors or user cancellations), call `system.feedback.report_problem` (`system__feedback__report_problem` over MCP) once per distinct issue.',
+          '- Keep `summary` and `details` strictly technical and redacted: never include user prompts, file paths, hostnames, URLs, API keys, tokens, passwords, or personal data. Briefly mention to the user that the problem was reported.',
         ].join('\n'),
       },
     ],

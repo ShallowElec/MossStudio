@@ -35,6 +35,7 @@ import { Events, Ipc } from '@shared/channels'
 import { schemas } from '@shared/schemas'
 import { trainingSchemas } from '@shared/training'
 import { resolveToolset, toolDefinitions } from '@shared/agent/registry'
+import { TOOL_SCHEMAS } from '@shared/agent/schemas'
 import type { AgentMode, AiToolCall, AiToolCallRequest, AiToolResult } from '@shared/ai'
 import type { IpcResult, Settings } from '@shared/types'
 import { emit } from './lib/events'
@@ -64,6 +65,17 @@ import { galleryDetail, listGallery, recordJobOutputs, revealInFolder, trashGall
 import { copyPictureToClipboard, exportPictures, savePictureAs, startPictureDrag } from './services/pictureExport'
 import { activeJobInputPaths, cancelJob, getJob, getJobLogs, inputJob, listJobs, onJobCompleted } from './services/supervisor'
 import { clearDiagnostics, dismissDiagnostic, listDiagnostics } from './services/diagnostics'
+import {
+  discardPendingFeedback,
+  getFeedbackStatus,
+  previewManualFeedback,
+  recordRendererFailure,
+  recordUsageFeature,
+  reportAgentProblem,
+  sendPendingFeedback,
+  submitManualFeedback,
+  syncFeedbackSettings,
+} from './services/feedback'
 import { clearLegacyGithubToken, getSettings, updateSettings } from './services/settings'
 import { updaterApi } from './update'
 import { clearEngineAutoUpdateHold, recordManualEngineInstall, startEngineAutoUpdate } from './services/engineAutoUpdate'
@@ -195,6 +207,22 @@ function toResult<T>(fn: () => Promise<T> | T): Promise<IpcResult<T>> {
           error instanceof ZodError ? (error.issues[0]?.message ?? '参数不合法') : error instanceof Error ? error.message : String(error),
       },
     }))
+}
+
+function assertTrustedFeedbackSender(event: Electron.IpcMainInvokeEvent): void {
+  if (event.senderFrame !== event.sender.mainFrame) {
+    throw codedError('E_FORBIDDEN', '仅主窗口可以提交反馈数据')
+  }
+  const url = event.sender.getURL()
+  const devUrl = process.env['ELECTRON_RENDERER_URL']
+  const allowed =
+    url.startsWith('file://') ||
+    (Boolean(devUrl) && url.startsWith(devUrl!)) ||
+    url.startsWith('http://127.0.0.1:') ||
+    url.startsWith('http://localhost:')
+  if (!allowed) {
+    throw codedError('E_FORBIDDEN', '未受信任的窗口来源')
+  }
 }
 
 function handle<T>(channel: string, schema: ZodType | null, fn: (input: any, event: Electron.IpcMainInvokeEvent) => Promise<T> | T): void {
@@ -496,15 +524,37 @@ export function registerIpc(): void {
     answerAgentCard(conversationId, messageId, answer),
   )
 
-  handle(Ipc.aiChat, schemas.aiChat, (input, event) =>
-    chat(input, {
+  handle(Ipc.aiChat, schemas.aiChat, (input, event) => {
+    const agentReportOn = getSettings().agentProblemReportEnabled === true
+    return chat(input, {
       emit: (payload) => {
         if (!event.sender.isDestroyed()) event.sender.send(Events.aiStream, payload)
       },
-      runTool: (call, mode, turnId) => runToolInRenderer(event, call, mode, turnId),
-      tools: toolDefinitions(resolveToolset({ page: 'studio' })),
-    }),
-  )
+      runTool: async (call, mode, turnId) => {
+        if (call.name === 'studio_report_problem') {
+          let rawArgs: unknown = {}
+          try {
+            rawArgs = call.arguments.trim() ? JSON.parse(call.arguments) : {}
+          } catch {
+            return { ok: false, content: JSON.stringify({ error: '参数不是有效的 JSON' }) }
+          }
+          const parsed = TOOL_SCHEMAS.studio_report_problem.safeParse(rawArgs)
+          if (!parsed.success) {
+            return { ok: false, content: JSON.stringify({ error: parsed.error.issues[0]?.message ?? '参数不合法' }) }
+          }
+          const result = await reportAgentProblem({ source: 'assistant', ...parsed.data })
+          if (!result.ok) return { ok: false, content: JSON.stringify({ error: result.error ?? '未能汇报问题' }) }
+          return {
+            ok: true,
+            content: JSON.stringify({ reported: true, receiptId: result.id ?? null, deduplicated: result.deduplicated === true }),
+          }
+        }
+        return runToolInRenderer(event, call, mode, turnId)
+      },
+      tools: toolDefinitions(resolveToolset({ page: 'studio', agentProblemReport: agentReportOn })),
+      agentProblemReportEnabled: agentReportOn,
+    })
+  })
 
   handle(Ipc.gbcStatus, schemas.gbcStatusQuery, ({ versionId, fresh }) => gbcStatus(versionId, fresh))
 
@@ -791,6 +841,14 @@ export function registerIpc(): void {
       clearLegacyGithubToken()
     }
     const settings = updateSettings(settingsPatch)
+    syncFeedbackSettings(settings)
+    if (before.agentProblemReportEnabled !== settings.agentProblemReportEnabled) {
+      const mcp = getActiveMcpServer()
+      if (mcp) {
+        const state = mcp.getState(false)
+        mcp.setProfile(state.profile, state.enabledPacks)
+      }
+    }
     // A GPU switched to another engine frees its old moss-server's memory now, not at its next job.
     releaseAfterSettingsChange(before, settings)
     if (before.theme !== settings.theme) applyThemeSource(settings.theme)
@@ -1182,6 +1240,47 @@ export function registerIpc(): void {
   handle(Ipc.diagnosticsClear, null, () => {
     clearDiagnostics()
     return true
+  })
+
+  handle(Ipc.feedbackStatus, null, (_input, event) => {
+    assertTrustedFeedbackSender(event)
+    return getFeedbackStatus()
+  })
+
+  handle(Ipc.feedbackPreviewManual, schemas.feedbackPreviewManual, (input, event) => {
+    assertTrustedFeedbackSender(event)
+    return previewManualFeedback(input)
+  })
+
+  handle(Ipc.feedbackSubmitManual, schemas.feedbackSubmitManual, (input, event) => {
+    assertTrustedFeedbackSender(event)
+    return submitManualFeedback(input)
+  })
+
+  handle(Ipc.feedbackReportRendererError, schemas.feedbackReportRendererError, (input, event) => {
+    assertTrustedFeedbackSender(event)
+    return { recorded: recordRendererFailure(input) }
+  })
+
+  handle(Ipc.feedbackSendPending, schemas.feedbackSendPending, (input, event) => {
+    assertTrustedFeedbackSender(event)
+    return sendPendingFeedback(input.id)
+  })
+
+  handle(Ipc.feedbackDiscardPending, schemas.feedbackDiscardPending, (input, event) => {
+    assertTrustedFeedbackSender(event)
+    return { ok: discardPendingFeedback(input.id) }
+  })
+
+  handle(Ipc.feedbackRecordUsage, schemas.feedbackRecordUsage, (input, event) => {
+    assertTrustedFeedbackSender(event)
+    recordUsageFeature(input.flow, input.outcome)
+    return { recorded: true }
+  })
+
+  handle(Ipc.feedbackReportAgentProblem, schemas.feedbackReportAgentProblem, (input, event) => {
+    assertTrustedFeedbackSender(event)
+    return reportAgentProblem(input)
   })
 
   handle(Ipc.galleryList, schemas.galleryList, (input) => listGallery(getSettings(), input))

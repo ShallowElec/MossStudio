@@ -268,10 +268,12 @@ describe('collab panel helpers', () => {
   })
 
   it('lists every built-in pack and turns pack ticks into a custom profile starting from what the mode showed', () => {
-    // 14 MossStudio packs, the shared remote.hosts pack and the two opt-in guide packs; image.edit only when switched on.
+    // 14 MossStudio packs, the shared remote.hosts pack and the two opt-in guide packs; image.edit and system.feedback only when switched on.
     expect(listPackRows()).toHaveLength(17)
     expect(listPackRows(true).map((row) => row.id)).toContain('image.edit')
     expect(listPackRows().map((row) => row.id)).not.toContain('image.edit')
+    expect(listPackRows(false, true).map((row) => row.id)).toContain('system.feedback')
+    expect(listPackRows().map((row) => row.id)).not.toContain('system.feedback')
     expect(listPackRows().map((row) => row.id)).toContain('remote.hosts')
     expect(listPackRows().map((row) => row.id)).toContain('skill.moss.standard')
     expect(listPackRows().map((row) => row.id)).toContain('skill.moss.layout')

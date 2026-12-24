@@ -19,6 +19,7 @@ import { connectWorkerHost, isWorkerDaemonHost, workerHostsOn } from '../service
 import { listControlAdapters } from '../services/controlAdapters'
 import { getGpuInventory } from '../services/devices'
 import { listDiagnostics } from '../services/diagnostics'
+import { reportAgentProblem } from '../services/feedback'
 import { getEngineFeatures } from '../services/engineFeatures'
 import { engineReadiness } from '../services/engineReadiness'
 import { galleryDetail, listGallery, readGalleryFile, trashGalleryItem } from '../services/gallery'
@@ -85,6 +86,7 @@ export function capabilityFlags(settings: Settings): Record<string, boolean> {
     trainingEnabled: settings.trainingEnabled === true,
     remoteHostsEnabled: settings.remoteHostsEnabled === true,
     workerHostsEnabled: workerHostsOn(settings),
+    agentProblemReportEnabled: settings.agentProblemReportEnabled === true,
   }
 }
 
@@ -332,6 +334,17 @@ export function createBuiltinMainHandlers(): Record<string, MainCapabilityHandle
         ...projected.skill,
         markdown,
         digest: sha256Text(markdown),
+      }
+    }),
+
+    // ---- system.feedback ----
+    'system.feedback.report_problem': typed<'system.feedback.report_problem'>(async (input) => {
+      const result = await reportAgentProblem({ source: 'mcp', ...input })
+      if (!result.ok) throw new Error(result.error ?? '未能汇报问题')
+      return {
+        reported: true,
+        receiptId: result.id ?? null,
+        deduplicated: result.deduplicated === true,
       }
     }),
   }

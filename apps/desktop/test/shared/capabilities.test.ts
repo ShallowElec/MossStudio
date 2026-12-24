@@ -64,11 +64,17 @@ describe('shared/capabilities protocol and registry', () => {
     )
   })
 
-  it('registers all 18 MossStudio packs with closed top-level JSON Schemas and zero duplicate ids or aliases', () => {
-    const allFlags = { gbcEnabled: true, trainingEnabled: true, remoteHostsEnabled: true, externalImageEditEnabled: true }
+  it('registers all 19 MossStudio packs with closed top-level JSON Schemas and zero duplicate ids or aliases', () => {
+    const allFlags = {
+      gbcEnabled: true,
+      trainingEnabled: true,
+      remoteHostsEnabled: true,
+      externalImageEditEnabled: true,
+      agentProblemReportEnabled: true,
+    }
     const actions = BUILTIN_CAPABILITY_REGISTRY.listActions({ enabledFlags: allFlags })
     expect(STUDIO_CAPABILITY_PACKS.length).toBe(7)
-    expect(ALL_CAPABILITY_PACKS.length).toBe(18)
+    expect(ALL_CAPABILITY_PACKS.length).toBe(19)
     expect(actions.length).toBe(Object.keys(STUDIO_ACTION_SCHEMAS).length + Object.keys(APP_ACTION_SCHEMAS).length)
 
     for (const action of actions) {
@@ -131,6 +137,30 @@ describe('shared/capabilities protocol and registry', () => {
     // Pack dependency enforcement: disabling studio.board.read drops dependent Studio board packs.
     const onlyCards = registry.listActions({ enabledPacks: ['studio.board.cards'] })
     expect(onlyCards).toEqual([])
+  })
+
+  it('gates system.feedback behind agentProblemReportEnabled across compact, proposal-only, and moss profiles', () => {
+    const registry = createBuiltinCapabilityRegistry()
+    for (const profile of ['compact', 'proposal-only', 'moss-standard', 'moss-layout', 'atomic'] as const) {
+      const off = projectCapabilities(registry, { profile })
+      expect(
+        off.actions.some((action) => action.packId === 'system.feedback'),
+        `${profile} off action`,
+      ).toBe(false)
+      expect(off.skill.fragmentIds, `${profile} off skill`).not.toContain('system.skill.feedback')
+
+      const on = projectCapabilities(registry, { profile, enabledFlags: { agentProblemReportEnabled: true } })
+      const action = on.actions.find((item) => item.id === 'system.feedback.report_problem')
+      expect(action, `${profile} on action`).toMatchObject({
+        packId: 'system.feedback',
+        legacyAlias: 'studio_report_problem',
+        target: 'main',
+        effects: ['interact'],
+        policyFloor: 'auto',
+      })
+      expect(on.skill.fragmentIds, `${profile} on skill`).toContain('system.skill.feedback')
+      expect(on.skill.markdown, `${profile} on markdown`).toContain('system.feedback.report_problem')
+    }
   })
 
   it('registers dynamically added packs and external manifests with SHA-256 digest checks', () => {

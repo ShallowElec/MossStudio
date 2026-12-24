@@ -124,7 +124,8 @@ describe('keys and build defines', () => {
 
   it('wires the defines into the main build of electron.vite.config.ts', () => {
     const config = readFileSync(join(__dirname, '..', '..', '..', 'electron.vite.config.ts'), 'utf8')
-    expect(config).toMatch(/main:\s*\{[\s\S]*?define:\s*updateBuildDefines\(process\.env\)/)
+    expect(config).toMatch(/main:\s*\{[\s\S]*?define:\s*\{[\s\S]*?\.\.\.updateBuildDefines\(process\.env\)/)
+    expect(config).toMatch(/main:\s*\{[\s\S]*?define:\s*\{[\s\S]*?\.\.\.feedbackBuildDefines\(buildEnv\)/)
   })
 
   it('trusts only the production keys when the test-key define is absent, whatever the runtime env says', () => {

@@ -23,7 +23,7 @@ Paths are relative to `apps/desktop/src/`.
 
 ## 2. The capability registry
 
-`shared/capabilities/` describes each action once: a dotted id (`studio.cards.create`), its pack, target (`main` or `renderer`), effects, policy floor (`auto`, `approval`, `human-only`), zod input schema and a one-line summary. `protocol.ts` holds `MUTATING_EFFECTS` (`write`, `run`, `delete`, `export`, `install`, `configure`), the one list main, the renderer and the MCP annotations use. Packs with a `featureFlag` (`remote.hosts`, `studio.gbc.parse`, `training.jobs`, `image.edit`) are invisible while that switch in 设置 › 功能 is off. `image.edit` (外接重绘) needs two switches, 外接重绘 (`externalImageEditEnabled`) and 外部 Agent, because its action is the first that uploads a local file to a third party (`capabilityFlags` in `main/capabilities/builtinHandlers.ts`). A Studio action that supersedes a 助手 tool names it in `legacyAlias` and reuses its schema from `shared/agent/schemas.ts`.
+`shared/capabilities/` describes each action once: a dotted id (`studio.cards.create`), its pack, target (`main` or `renderer`), effects, policy floor (`auto`, `approval`, `human-only`), zod input schema and a one-line summary. `protocol.ts` holds `MUTATING_EFFECTS` (`write`, `run`, `delete`, `export`, `install`, `configure`), the one list main, the renderer and the MCP annotations use. Packs with a `featureFlag` (`remote.hosts`, `studio.gbc.parse`, `training.jobs`, `image.edit`) are invisible while that switch in 设置 › 功能 is off, and `system.feedback` (`agentProblemReportEnabled`) is invisible while 设置 › 关于 › 助手与 MCP 主动汇报问题 is off. `image.edit` (外接重绘) needs two switches, 外接重绘 (`externalImageEditEnabled`) and 外部 Agent, because its action is the first that uploads a local file to a third party (`capabilityFlags` in `main/capabilities/builtinHandlers.ts`). A Studio action that supersedes a 助手 tool names it in `legacyAlias` and reuses its schema from `shared/agent/schemas.ts`.
 
 `projectCapabilities` (`profiles.ts`) projects a toolset per profile: `compact` (the packs in `COMPACT_PROFILE_PACKS`), `moss-standard` and `moss-layout` (`MOSS_STANDARD_PROFILE_PACKS`, `MOSS_LAYOUT_PROFILE_PACKS`), `atomic` (everything enabled), `proposal-only` (no mutating action) and `custom` (chosen packs).
 
@@ -37,7 +37,7 @@ Two packs carry only a guide and no actions: `skill.moss.standard` (描述写法
 | --- | --- |
 | Every request needs the bearer token, `/health` too | `constantTimeBearerMatch` |
 | A request with an `Origin` header, or whose `Host` is not `127.0.0.1:<port>` or `localhost:<port>`, gets 403 | `isLoopbackHost` |
-| `initialize` answers with the client's protocol version when it is in `MCP_SUPPORTED_VERSIONS`, else `2025-03-26` | `handleRpc` |
+| `initialize` answers with the client's protocol version when it is in `MCP_SUPPORTED_VERSIONS`, else `2025-03-26`; appends `MCP_PROBLEM_REPORT_INSTRUCTIONS` only when `system.feedback.report_problem` is active | `handleRpc` |
 | `tools/call` runs only what `tools/list` offered for the active profile (`allowed`) | `handleRpc`, `dispatcher.execute` |
 | A call still waiting when the client hangs up is aborted: its approval is dropped and nothing runs | `res.once('close')` |
 | Wire names encode dots as `__` (`studio__cards__create`) | `toMcpToolName` |

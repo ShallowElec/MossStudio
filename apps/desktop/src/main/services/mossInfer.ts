@@ -7,6 +7,7 @@ import { decodeEngineHello, judgeEngineSupport, protocolCompatible, type EngineD
 import { paths } from '../lib/paths'
 import { spawnEngineServer } from '../lib/probeEngine'
 import { resolveDeviceEngine } from './engineInstalls'
+import { recordPassiveFailure } from './feedback'
 import { getSettings } from './settings'
 import { jobInputsSidecar } from './galleryMeta'
 import { buildGenerateParams, outputSizeOf, previewEveryFor } from './generateParams'
@@ -91,6 +92,7 @@ interface MossInferRuntime {
   stderrRing: string[]
   outSplitter: LineSplitter
   errSplitter: LineSplitter
+  stopping: boolean
 }
 
 const runtimes = new Map<string, MossInferRuntime>()
@@ -114,6 +116,7 @@ function runtimeFor(deviceUuid: string): MossInferRuntime {
       stderrRing: [],
       outSplitter: new LineSplitter(),
       errSplitter: new LineSplitter(),
+      stopping: false,
     }
     runtimes.set(deviceUuid, runtime)
   }
@@ -404,6 +407,8 @@ function ringPush(runtime: MossInferRuntime, line: string): void {
 
 function handleExit(runtime: MossInferRuntime, proc: ChildProcessWithoutNullStreams, code: number | null, signal: string | null): void {
   if (runtime.child !== proc) return
+  const expectedStop = runtime.stopping
+  runtime.stopping = false
   const reason = `moss-server 异常退出 (code ${code ?? 'null'}${signal ? `, signal ${signal}` : ''})${
     runtime.stderrRing.length ? `，最后输出：${runtime.stderrRing.slice(-5).join(' | ')}` : ''
   }`
@@ -424,6 +429,21 @@ function handleExit(runtime: MossInferRuntime, proc: ChildProcessWithoutNullStre
     runtime.busy = false
     sink.event({ type: 'error', code: 'E_ENGINE', message: reason, fatal: true })
     sink.done(-1)
+  } else if (!expectedStop && (code !== 0 || Boolean(signal))) {
+    // Active jobs report through onJobCompleted; record only unexpected idle server exits here.
+    recordPassiveFailure({
+      id: 'engine_process',
+      label: '推理引擎进程异常退出',
+      kind: 'engine_process_exit',
+      summary: `moss-server exited unexpectedly (code ${code ?? 'null'}${signal ? `, signal ${signal}` : ''})`,
+      operation: 'recover',
+      stage: 'recovery',
+      outcome: 'failed',
+      scene: '/studio',
+      flow: 'engine',
+      step: 'moss_server',
+      reason: 'unknown',
+    })
   }
   if (runtime.queue.length) void pump(runtime)
 }
@@ -438,6 +458,7 @@ function spawnServer(runtime: MossInferRuntime, settings: Settings, deviceUuid: 
     CUDA_VISIBLE_DEVICES: deviceUuid,
   })
   runtime.child = proc
+  runtime.stopping = false
   runtime.boundDeviceUuid = deviceUuid
   runtime.binaryPath = serverPath
   proc.stdout.setEncoding('utf8')
@@ -728,6 +749,7 @@ export async function restartMossInfer(deviceUuid?: string): Promise<void> {
     : [...runtimes.values()]
   for (const runtime of targets) {
     if (!runtime.child) continue
+    runtime.stopping = true
     try {
       runtime.child.kill('SIGKILL')
     } catch {
@@ -753,6 +775,7 @@ function isStale(runtime: MossInferRuntime, settings: Settings): boolean {
 /** Asks one runtime's moss-server to exit (its GPU memory with it); kills it after 3 s. */
 async function stopRuntime(runtime: MossInferRuntime): Promise<void> {
   if (!runtime.child) return
+  runtime.stopping = true
   const proc = runtime.child
   const exited = new Promise<void>((resolvePromise) => proc.once('close', () => resolvePromise()))
   try {

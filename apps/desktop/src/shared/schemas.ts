@@ -607,6 +607,11 @@ export const schemas = {
       gbcDetector: z.enum(['owlv2', 'sam3']),
       gbcLanguage: z.enum(['auto', 'zh', 'en']),
       engineAutoUpdate: z.boolean(),
+      diagnosticsConsentAsked: z.boolean(),
+      diagnosticsCaptureEnabled: z.boolean(),
+      diagnosticsAutoSendEnabled: z.boolean(),
+      usageStatsEnabled: z.boolean(),
+      agentProblemReportEnabled: z.boolean(),
     })
     .partial(),
 
@@ -1086,6 +1091,65 @@ export const schemas = {
   }),
 
   diagnosticsDismiss: z.object({ id: z.string().min(1).max(120) }),
+
+  feedbackPreviewManual: z
+    .object({
+      eventId: z.string().uuid(),
+      type: z.enum(['bug', 'idea', 'other']),
+      message: z.string().max(32_768),
+      contact: z.string().max(1024).optional(),
+      includeSystem: z.boolean(),
+      includeLastFailure: z.boolean(),
+    })
+    .strict(),
+
+  feedbackSubmitManual: z
+    .object({
+      eventId: z.string().uuid(),
+      type: z.enum(['bug', 'idea', 'other']),
+      message: z.string().max(32_768),
+      contact: z.string().max(1024).optional(),
+      includeSystem: z.boolean(),
+      includeLastFailure: z.boolean(),
+    })
+    .strict(),
+
+  feedbackReportRendererError: z
+    .object({
+      source: z.enum(['error_boundary', 'window_error', 'unhandled_rejection', 'generate_submit']),
+      kind: z.string().min(1).max(128),
+      summary: z.string().min(1).max(2048),
+      scene: z.string().max(256).optional(),
+      operation: z.enum(['load', 'submit', 'save', 'retry', 'render', 'recover', 'boot', 'resume']).optional(),
+      stage: z.enum(['prepare', 'request', 'response', 'render', 'recovery']).optional(),
+      outcome: z.enum(['failed', 'timeout', 'cancelled']).optional(),
+      statusClass: z.enum(['4xx', '5xx']).optional(),
+      durationMs: z.number().int().min(0).max(600_000).optional(),
+    })
+    .strict(),
+
+  feedbackSendPending: z.object({ id: z.string().min(1).max(120) }).strict(),
+
+  feedbackDiscardPending: z.object({ id: z.string().min(1).max(120) }).strict(),
+
+  feedbackRecordUsage: z
+    .object({
+      flow: z.enum(['setup', 'generate', 'export']),
+      outcome: z.enum(['ok', 'recovered', 'failed', 'cancelled']),
+    })
+    .strict(),
+
+  feedbackReportAgentProblem: z
+    .object({
+      source: z.enum(['assistant', 'mcp']),
+      category: z.enum(['bug', 'tool_error', 'engine_error', 'model_error', 'ui_error', 'other']),
+      summary: z.string().trim().min(1).max(512),
+      operation: z.enum(['load', 'submit', 'save', 'retry', 'render', 'recover', 'boot', 'resume']),
+      stage: z.enum(['prepare', 'request', 'response', 'render', 'recovery']),
+      outcome: z.enum(['failed', 'timeout', 'cancelled']),
+      details: z.string().trim().max(1024).optional(),
+    })
+    .strict(),
 
   galleryList: z.object({
     cursor: z.string().max(32).optional(),

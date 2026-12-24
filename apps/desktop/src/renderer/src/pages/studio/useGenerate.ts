@@ -2,6 +2,7 @@ import { useCallback, useRef } from 'react'
 import type { BackendInfo } from '@shared/backend'
 import type { Catalog, ControlAdapterEntry, EngineFeatures, JobRecord, ManagedHost, ModelBundle, ProjectCanvas } from '@shared/types'
 import { Ipc } from '@shared/channels'
+import { httpStatusClass } from '@shared/feedback'
 import { MAX_QUEUED_RUNS, blockedCanvasIds, canvasLineage } from '@shared/canvasJobBranch'
 import { adapterStatuses, normalizeCanvasAdapters } from '@shared/adapters'
 import { call } from '../../lib/api'
@@ -243,6 +244,9 @@ export function useGenerate(options: {
       // Called off while it waited its turn: it never goes out.
       if (!present()) return { queued: false, error: '已取消' }
       const drop = (): void => project.setRunCanvases((previous) => previous.filter((canvas) => canvas.id !== taskId))
+      const submitStart = Date.now()
+      let submitHttpStatus: number | undefined
+      let submitTimedOut = false
       try {
         // Pictures and sampling choices are checked against the engine this run goes to.
         const worker = isWorkerRun(run.bundle, remoteHost)
@@ -308,12 +312,18 @@ export function useGenerate(options: {
           })
           body = await response.json().catch(() => null)
         } catch (error) {
-          if (controller.signal.aborted) throw new Error('生成服务没有回应，这一张没有发出去，请再试一次')
+          if (controller.signal.aborted) {
+            submitTimedOut = true
+            throw new Error('生成服务没有回应，这一张没有发出去，请再试一次')
+          }
           throw error
         } finally {
           window.clearTimeout(timer)
         }
-        if (!response.ok) throw new Error(errorMessage(body, response.status))
+        if (!response.ok) {
+          submitHttpStatus = response.status
+          throw new Error(errorMessage(body, response.status))
+        }
         if (!isJobRecord(body)) throw new Error('生成服务返回了无法识别的任务')
         const jobId = body.id
         if (!present()) {
@@ -341,6 +351,28 @@ export function useGenerate(options: {
         return { queued: true, canvasId: taskId, jobId }
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
+        if (present()) {
+          const statusClass = httpStatusClass(submitHttpStatus)
+          void call(Ipc.feedbackReportRendererError, {
+            source: 'generate_submit',
+            kind: submitTimedOut
+              ? 'generate_submit_timeout'
+              : submitHttpStatus
+                ? `generate_submit_http_${submitHttpStatus}`
+                : 'generate_submit_failed',
+            summary: submitTimedOut
+              ? 'Studio generation submit timed out'
+              : submitHttpStatus
+                ? `Studio generation submit returned HTTP ${submitHttpStatus}`
+                : 'Studio generation submit failed',
+            scene: '/studio',
+            operation: 'submit',
+            stage: submitHttpStatus ? 'response' : 'request',
+            outcome: submitTimedOut ? 'timeout' : 'failed',
+            ...(statusClass ? { statusClass } : {}),
+            durationMs: Math.min(600_000, Math.max(0, Date.now() - submitStart)),
+          }).catch(() => undefined)
+        }
         project.setRunCanvases((previous) =>
           previous.map((canvas) =>
             canvas.id === taskId ? { ...canvas, jobState: 'failed', error: { code: 'E_SUBMIT', message } } : canvas,

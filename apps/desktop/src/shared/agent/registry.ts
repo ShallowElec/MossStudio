@@ -12,7 +12,7 @@ export type { AgentMode }
  * three can no longer drift apart.
  */
 
-export type AgentPack = 'canvas.read' | 'canvas.write' | 'ask' | 'storyboard' | 'library'
+export type AgentPack = 'canvas.read' | 'canvas.write' | 'ask' | 'storyboard' | 'library' | 'feedback'
 
 /** read: only looks. write: changes the canvas. run: starts a job. ask: asks the user. */
 export type ToolRisk = 'read' | 'write' | 'run' | 'ask'
@@ -189,6 +189,16 @@ export const AGENT_TOOLS: AgentTool[] = [
       return titles.length ? `新建 ${scenes.length} 个画面：${short(titles.slice(0, 3).join('、'), 48)}` : `新建 ${scenes.length} 个画面`
     },
   },
+  {
+    name: 'studio_report_problem',
+    title: '汇报软件问题',
+    pack: 'feedback',
+    risk: 'read',
+    requires: [],
+    description:
+      'Proactively report a redacted MossStudio software bug, broken tool, or engine/model failure encountered during this session (only available when the user opted in). Skip expected input validation mistakes or user cancellations, and never include user prompts, file paths, URLs, or credentials.',
+    summarize: (args) => `汇报问题：${short(text(args.summary) || text(args.category) || '软件故障', 24)}`,
+  },
 ]
 
 export const AGENT_TOOL_NAMES: readonly ToolName[] = AGENT_TOOLS.map((tool) => tool.name)
@@ -214,23 +224,32 @@ export interface ToolsetInput {
   page?: 'studio' | 'library' | 'models' | 'training'
   /** False for providers that cannot call tools at all (the local Ollama path). */
   toolsSupported?: boolean
+  /** True only when the user enabled 助手与 MCP 主动汇报问题 in consent/settings. */
+  agentProblemReport?: boolean
 }
 
 /**
  * Which packs are mounted right now. Both modes mount the same canvas and ask
  * tools; the mode changes how a write is applied (at once, or through a plan
  * card the user confirms), not what the model can see. The storyboard pack
- * lands in P4 and mounts on the Studio only.
+ * lands in P4 and mounts on the Studio only. The feedback pack is opt-in only.
  */
 export function resolveToolset(input: ToolsetInput = {}): AgentTool[] {
   if (input.toolsSupported === false) return []
   const page = input.page ?? 'studio'
   return AGENT_TOOLS.filter((tool) => {
     if (tool.pack === 'canvas.read' || tool.pack === 'ask') return true
+    if (tool.pack === 'feedback') return input.agentProblemReport === true
     if (tool.pack === 'canvas.write' || tool.pack === 'storyboard') return page === 'studio'
     return false
   })
 }
+
+/** Appended to the assistant system prompt only while settings.agentProblemReportEnabled is on. */
+export const AGENT_PROBLEM_REPORT_RULES = `Proactive MossStudio problem reporting (user opted in):
+- If you encounter an unexpected MossStudio software bug, broken tool call, engine/model failure, or stuck workflow (NOT normal user prompt mistakes, expected validation messages, or user cancellations), call studio_report_problem once per distinct issue.
+- Keep summary and details strictly technical and redacted: never include user prompts, personal info, API keys, tokens, passwords, file paths, or URLs.
+- Briefly let the user know in one short sentence when you have reported a problem, and continue helping them.`
 
 /** Rules about the tools themselves, kept next to their definitions. */
 export const TOOL_RULES = `How to work:

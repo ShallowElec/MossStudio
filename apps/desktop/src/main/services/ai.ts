@@ -16,7 +16,7 @@ import type {
   AiToolResult,
 } from '@shared/ai'
 import { agentCardSchema, makeCard, planStepSchema, type AgentCard, type AgentCardAnswer, type PlanStep } from '@shared/agent/cards'
-import { MODE_RULES, TOOL_RULES } from '@shared/agent/registry'
+import { AGENT_PROBLEM_REPORT_RULES, MODE_RULES, TOOL_RULES } from '@shared/agent/registry'
 import { Events } from '@shared/channels'
 import { writeJsonAtomic } from '../install/record'
 import { paths } from '../lib/paths'
@@ -630,6 +630,7 @@ export async function chat(
     emit: (event: AiStreamEvent) => void
     runTool: (call: AiToolCall, mode: AgentMode, turnId: string) => Promise<AiToolResult>
     tools: AiToolDefinition[]
+    agentProblemReportEnabled?: boolean
   },
 ): Promise<AiChatResult> {
   const store = load()
@@ -663,7 +664,9 @@ export async function chat(
     ]
   }
 
-  const system = [SYSTEM_PROMPT, MODE_RULES[mode], input.context].filter(Boolean).join('\n\n')
+  const system = [SYSTEM_PROMPT, MODE_RULES[mode], options.agentProblemReportEnabled ? AGENT_PROBLEM_REPORT_RULES : '', input.context]
+    .filter(Boolean)
+    .join('\n\n')
   const assistantId = `msg-${randomUUID().slice(0, 8)}`
   options.emit({ type: 'start', conversationId: conversation.id, messageId: assistantId })
   let streamed = ''

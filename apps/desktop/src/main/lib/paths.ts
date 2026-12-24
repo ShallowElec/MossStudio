@@ -70,6 +70,8 @@ export const paths = {
   imageEditCredentials: () => join(root(), 'image-edit-credentials.json'),
   imageEditChannels: () => join(root(), 'image-edit-channels.json'),
   announcements: () => join(root(), 'announcements.json'),
+  /** Redacted crash marker written synchronously on fatal main-process errors. */
+  lastCrash: () => join(root(), 'last_crash.json'),
   git: () => join(root(), 'git'),
   mirror: () => join(root(), 'git', 'moss-image.git'),
   mirrorForSource: (source: string) =>
