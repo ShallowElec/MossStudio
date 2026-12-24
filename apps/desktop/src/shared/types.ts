@@ -153,6 +153,19 @@ export interface ModelSourceFile {
   reason?: string
 }
 
+export interface ModelSourceIssue {
+  /** Stable key within a source so the UI can dismiss this exact warning across scans. */
+  id: string
+  /** Plain one-line summary of what happened. */
+  message: string
+  /** Where the problem came from (e.g. a config file path or MossStudio download folder). */
+  origin?: string
+  /** Actionable suggestion for resolving or safely ignoring the issue. */
+  suggestion?: string
+  /** Extra paths grouped under the same issue (e.g. missing folders listed in one config file). */
+  details?: string[]
+}
+
 export interface ModelSourceStatus extends ModelSource {
   roots: string[]
   available: number
@@ -160,6 +173,7 @@ export interface ModelSourceStatus extends ModelSource {
   incompatible: number
   files: ModelSourceFile[]
   issues: string[]
+  issueDetails?: ModelSourceIssue[]
 }
 
 export interface ModelSourcesView {
@@ -264,6 +278,8 @@ export interface Settings {
   toolHubEnabled: boolean
   /** Optional feature: external Agents (Codex, Claude Code…) use the board over MCP, and the 协同 panel. Off by default. */
   externalAgentsEnabled: boolean
+  /** Optional feature: standalone Moss Bot mode powered by isolated omp RPC (ADR-0018). Off by default. */
+  mossBotEnabled: boolean
   externalImageEditEnabled: boolean
   /** Optional feature, under 远程主机: hosts that run an external Worker daemon. Off by default; experimental. */
   workerHostsEnabled: boolean
@@ -271,6 +287,10 @@ export interface Settings {
   gbcProviderId: string | null
   /** 设置 › 语言模型 › 助手和漫画: the model the assistant, 漫画 and training captions use; null = the first connected. */
   languageProviderId: string | null
+  /** 设置 › 语言模型 › Moss Bot: dedicated provider override; null = follow languageProviderId. */
+  mossBotProviderId: string | null
+  /** Optional explicit path to the `omp` binary used by Moss Bot; null = auto-detect. */
+  mossBotOmpPath: string | null
   /** The installed KohakuGBC version 拆成区域 runs; null = none installed yet. */
   gbcVersionId: string | null
   /** How GBC finds objects: OWLv2 for photos, SAM 3 for illustrations. */
