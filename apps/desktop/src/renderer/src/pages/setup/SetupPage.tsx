@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { SlotKey } from '@shared/modelCombos'
 import { useNavigate } from 'react-router-dom'
 import { Ipc } from '@shared/channels'
+import type { MossBotAgentMode, MossBotConversationSnapshot } from '@shared/mossBot'
 import type { ManagedHost, Settings } from '@shared/types'
 import { call } from '../../lib/api'
 import { bytes } from '../../lib/format'
@@ -21,6 +22,7 @@ import { useSetup } from './useSetup'
 import { CombinationDialog } from '../models/CombinationDialog'
 import { ModelSources } from '../models/ModelSources'
 import { useModelLocation } from '../models/useModelLocation'
+import { MossBotModePicker } from '../mossBot/MossBotModePicker'
 
 /** The README section on which computers run MossStudio. */
 const WHICH_COMPUTERS_URL = 'https://github.com/ShallowElec/MossStudio#哪些电脑能用'
@@ -162,6 +164,69 @@ function Choice({
       </span>
       <ChevronRight className="size-4 shrink-0 text-ink-3" strokeWidth={1.6} aria-hidden="true" />
     </button>
+  )
+}
+
+function SetupAgentModeChoice(): React.JSX.Element | null {
+  const enabled = useApp((state) => state.settings?.mossBotEnabled === true)
+  const toast = useToast()
+  const [mode, setMode] = useState<MossBotAgentMode>('standard')
+  const [ready, setReady] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [loadError, setLoadError] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!enabled) return
+    let active = true
+    setReady(false)
+    setLoadError(null)
+    void call<MossBotConversationSnapshot>(Ipc.mossBotThreadsList)
+      .then((snapshot) => {
+        if (active) setMode(snapshot.agentMode)
+      })
+      .catch((error: unknown) => {
+        if (active) setLoadError(errorText(error))
+      })
+      .finally(() => {
+        if (active) setReady(true)
+      })
+    return () => {
+      active = false
+    }
+  }, [enabled])
+
+  if (!enabled) return null
+
+  async function selectMode(next: MossBotAgentMode): Promise<void> {
+    if (!ready || saving || next === mode) return
+    setSaving(true)
+    setLoadError(null)
+    try {
+      setMode(await call<MossBotAgentMode>(Ipc.mossBotAgentModeSet, { mode: next }))
+    } catch (error) {
+      toast.push(errorText(error), 'error')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <section
+      data-setup-agent-mode
+      aria-label="创作 Agent 模式"
+      className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-surface px-5 py-4"
+    >
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <h2 className="text-control font-medium text-ink">创作 Agent</h2>
+        <p className="text-ui text-ink-2">选择默认对话方式，之后可以切换；原有的「独立助手」保持不变。</p>
+        {loadError ? (
+          <p role="alert" className="text-caption text-danger">
+            无法读取当前模式：{loadError}
+          </p>
+        ) : null}
+      </div>
+      <MossBotModePicker mode={mode} disabled={!ready || saving} onSelect={(next) => void selectMode(next)} />
+    </section>
   )
 }
 
@@ -485,6 +550,7 @@ export function SetupPage(): React.JSX.Element {
             </div>
           </>
         )}
+        <SetupAgentModeChoice />
       </div>
       <ModelDropOverlay />
       <ModelImportSheet

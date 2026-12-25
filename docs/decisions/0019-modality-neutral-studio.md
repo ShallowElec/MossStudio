@@ -2,6 +2,7 @@
 status: proposed
 date: 2026-12-25
 amends: ADR-0011
+amended-by: ADR-0020
 ---
 
 # ADR-0019: A modality-neutral Studio with typed task cards
@@ -61,7 +62,7 @@ Chosen option: 2. A project is the persistent creative context; a task card desc
 
 ### Home and navigation
 
-- The home surface combines project management and a capability/learning directory. Resuming a recent project and starting a project take priority. Capability entries describe outcomes and availability, not only model names. Tutorials and reference material open in an in-app, non-modal overlay so they can be consulted without losing the current project.
+- Home leads with a direct creation composer for text and supported reference images, followed by a compact recent-project list. When no global language-model provider is configured, a slow, non-modal attention cue offers the existing global API settings and an external link to the MOSI platform; the app does not collect credentials in Home or claim a native MOSI sign-in. A dense capability-card directory is not part of the default surface; supported task types appear in the project workflow as they become usable. Tutorials and reference material open on demand in an in-app, non-modal overlay. Audio/video input and richer in-conversation controls remain future slices.
 - Opening a project creates or selects a project tab in the main window. Task cards and capability work remain in that project instead of opening a new native window. A tab represents a project context, not every model or task. The first Home prototype opens a selected project in the existing Studio; the multi-project tab lifecycle is not implemented yet.
 - A new project can start blank or from a task-oriented starter. An empty project offers a small, curated task picker; it does not expose a general-purpose model pipeline graph.
 - The home capability directory distinguishes a capability from its provider. It shows whether a usable local, owned-remote, or hosted execution path is available and links to model terms and service pricing where applicable.

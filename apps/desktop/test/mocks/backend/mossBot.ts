@@ -10,6 +10,7 @@ import {
   type MossBotBookmarksState,
   type MossBotEventEnvelope,
   type MossBotEventPayload,
+  type MossBotAgentMode,
   type MossBotMemoryOverview,
   type MossBotMessage,
   type MossBotPermissionMode,
@@ -48,6 +49,7 @@ export interface MockMossBotState {
   ompPath: string | null
   ompVersion: string | null
   activeToolCount: number
+  agentMode: MossBotAgentMode
   permissionMode: MossBotPermissionMode
   thinkingLevel: MossBotThinkingLevel
   stats: Record<string, MossBotSessionStats>
@@ -87,6 +89,7 @@ export function mossBotStateFixture(patch: Partial<MockMossBotState> = {}): Mock
     ompPath: '/fixture/bin/omp',
     ompVersion: '19.6.0',
     activeToolCount: 38,
+    agentMode: 'standard',
     permissionMode: 'auto',
     thinkingLevel: 'off',
     stats: {
@@ -114,6 +117,7 @@ export function mossBotStateFixture(patch: Partial<MockMossBotState> = {}): Mock
         id: 'th_main',
         title: 'Moss Bot',
         role: 'concierge',
+        scope: { type: 'global' },
         status: 'idle',
         sessionId: 'sess-main',
         createdAt: FIXTURE_NOW,
@@ -447,6 +451,7 @@ function snapshotOf(state: MockBackendState): MossBotState {
     streamId: mb.streamId,
     seq: mb.seq,
     runtime: runtimeFor(state),
+    agentMode: mb.agentMode,
     permissionMode: mb.permissionMode,
     thinkingLevel: mb.thinkingLevel,
     stats: mb.stats,
@@ -497,6 +502,76 @@ export function addMossBotHandlers(
   )
 
   register(
+    Ipc.mossBotThreadsList,
+    gated((_, { state }) => ({
+      activeThreadId: state.mossBot.activeThreadId,
+      agentMode: state.mossBot.agentMode,
+      threads: state.mossBot.threads.filter((thread) => thread.role === 'concierge'),
+    })),
+  )
+
+  register(
+    Ipc.mossBotThreadCreate,
+    gated((payload, context) => {
+      const mb = context.state.mossBot
+      const scope = schemas.mossBotThreadCreate.parse(payload ?? {})?.scope
+      const selectedScope = scope ?? { type: 'global' as const }
+      const id = `th_home_${mb.threads.length + 1}`
+      const thread: MossBotThread = {
+        id,
+        title: '新对话',
+        role: 'concierge',
+        scope: selectedScope,
+        ...(selectedScope.type === 'project' ? { studioProjectId: selectedScope.projectId } : {}),
+        status: 'idle',
+        sessionId: `sess-${id}`,
+        createdAt: FIXTURE_NOW,
+        updatedAt: FIXTURE_NOW,
+      }
+      mb.threads = [...mb.threads, thread]
+      mb.messages[id] = []
+      mb.activeThreadId = id
+      push(context, { kind: 'thread-updated', thread })
+      return thread
+    }),
+  )
+
+  register(
+    Ipc.mossBotThreadActivate,
+    gated((payload, { state }) => {
+      const { threadId } = schemas.mossBotThreadActivate.parse(payload)
+      const thread = state.mossBot.threads.find((item) => item.id === threadId && item.role === 'concierge')
+      if (!thread) throw fail('E_MOSS_BOT_THREAD', '找不到这个对话')
+      state.mossBot.activeThreadId = threadId
+      return thread
+    }),
+  )
+
+  register(
+    Ipc.mossBotThreadProviderSet,
+    gated((payload, context) => {
+      const { state } = context
+      const { threadId, providerId } = schemas.mossBotThreadProviderSet.parse(payload)
+      const thread = state.mossBot.threads.find((item) => item.id === threadId && item.role === 'concierge')
+      if (!thread || thread.scope?.type !== 'project') throw fail('E_MOSS_BOT_SCOPE', '项目范围对话不存在')
+      const updated = { ...thread, providerId: providerId ?? undefined }
+      state.mossBot.threads = state.mossBot.threads.map((item) => (item.id === threadId ? updated : item))
+      push(context, { kind: 'thread-updated', thread: updated })
+      return updated
+    }),
+  )
+
+  register(
+    Ipc.mossBotAgentModeSet,
+    gated((payload, context) => {
+      const { mode } = schemas.mossBotAgentModeSet.parse(payload)
+      context.state.mossBot.agentMode = mode
+      push(context, { kind: 'agent-mode-updated', agentMode: mode })
+      return mode
+    }),
+  )
+
+  register(
     Ipc.mossBotOmpInstall,
     gated((_, context) => {
       const mb = context.state.mossBot
@@ -530,6 +605,14 @@ export function addMossBotHandlers(
       const input = (payload ?? {}) as MossBotSendInput
       const mb = context.state.mossBot
       const threadId = input.threadId || 'th_main'
+      const thread = mb.threads.find((item) => item.id === threadId)
+      if (thread) {
+        thread.updatedAt = FIXTURE_NOW
+        if (thread.title === '新对话' && input.message.trim()) {
+          thread.title = input.message.trim().split(/\r?\n/, 1)[0]?.slice(0, 48) || thread.title
+        }
+        push(context, { kind: 'thread-updated', thread })
+      }
       const userMsg: MossBotMessage = {
         id: `msg-u-${mb.seq + 1}`,
         threadId,

@@ -1,6 +1,7 @@
 import { Search } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import type { MossBotSkill } from '@shared/mossBot'
+import { Notice } from '../../components/common/Notice'
 import { Button, ConfirmDialog, EmptyState, Field, Input, Pill, Switch, Textarea, cn } from '../../components/ui'
 
 type SkillTab = 'all' | 'builtin' | 'distilled' | 'custom'
@@ -112,6 +113,10 @@ export function MossBotSkillPanel({
         <span className="text-control font-semibold text-ink">技能与规范</span>
         <span className="text-micro text-ink-2">Moss Bot 会按需读取已启用的技能规范</span>
       </div>
+
+      <Notice tone="info" className="bg-accent-soft">
+        当前列表管理的是 MossStudio 技能；第三方 OMP 扩展尚未导入。扩展会运行插件代码，导入前需要单独核验与授权。
+      </Notice>
 
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-well p-2.5 text-micro text-ink-2">
         <span>

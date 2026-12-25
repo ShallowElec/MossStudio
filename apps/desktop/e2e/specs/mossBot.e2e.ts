@@ -151,6 +151,73 @@ describe('Moss Bot stays in mode while other surfaces open', () => {
 describe('Moss Bot unified three-column board and dialogue', () => {
   const app = useApp()
 
+  it('switches the shared Agent between creative, pure chat, and general OMP modes', async () => {
+    const page = await app.open({ scenario: 'mossBot', route: '/moss-bot' })
+    const chat = page.locator('[data-moss-bot-chat]')
+    await chat.waitFor()
+
+    const picker = chat.locator('[data-agent-mode-picker]')
+    await picker.click()
+    const menu = page.getByRole('menu', { name: 'Agent 模式' })
+    const menuBounds = await menu.boundingBox()
+    const pickerBounds = await picker.boundingBox()
+    const chatBounds = await chat.boundingBox()
+    expect(menuBounds).not.toBeNull()
+    expect(pickerBounds).not.toBeNull()
+    expect(chatBounds).not.toBeNull()
+    expect(menuBounds!.y).toBeLessThan(pickerBounds!.y)
+    expect(menuBounds!.y + menuBounds!.height).toBeLessThanOrEqual(chatBounds!.y + chatBounds!.height)
+    await page.getByRole('menuitem', { name: /纯聊天/ }).click()
+    await expect.poll(() => app.calls('moss-bot:agent-mode-set').then((calls) => calls.at(-1))).toEqual({ mode: 'chat' })
+    await expect.poll(() => chat.textContent()).toContain('纯聊天 · 未启用工具')
+    await expect.poll(() => chat.locator('textarea').getAttribute('placeholder')).toContain('纯聊天模式')
+    expect(await chat.locator('[data-moss-bot-context-tray]').count()).toBe(0)
+
+    await picker.click()
+    await page.getByRole('menuitem', { name: /通用 OMP/ }).click()
+    await expect.poll(() => app.calls('moss-bot:agent-mode-set').then((calls) => calls.at(-1))).toEqual({ mode: 'omp' })
+    await expect.poll(() => chat.textContent()).toContain('通用 OMP Agent')
+
+    await picker.click()
+    await page.getByRole('menuitem', { name: /标准创作/ }).click()
+    await expect.poll(() => app.calls('moss-bot:agent-mode-set').then((calls) => calls.at(-1))).toEqual({ mode: 'standard' })
+    await expect.poll(() => chat.textContent()).toContain('wish is all you need')
+
+    await page.setViewportSize({ width: 560, height: 480 })
+    const actionButtons = await chat
+      .locator('[data-moss-bot-composer-actions] button:visible')
+      .evaluateAll((buttons) =>
+        buttons.map((button) => ({ width: button.getBoundingClientRect().width, height: button.getBoundingClientRect().height })),
+      )
+    expect(actionButtons.length).toBeGreaterThan(3)
+    expect(actionButtons.every((button) => button.width >= 24 && button.height >= 24)).toBe(true)
+    await expect.poll(() => chat.locator('[data-moss-bot-send]').isVisible()).toBe(true)
+  })
+
+  it('shares the selected mode between the Home composer and Moss Bot chat', async () => {
+    const page = await app.open({ scenario: 'mossBot', route: '/home' })
+    const picker = page.locator('[data-agent-mode-picker]')
+    await picker.click()
+    const menu = page.getByRole('menu', { name: 'Agent 模式' })
+    const menuBounds = await menu.boundingBox()
+    const description = page.getByText('使用 MossStudio 创作工具与创作技能')
+    const descriptionBounds = await description.boundingBox()
+    expect(menuBounds).not.toBeNull()
+    expect(descriptionBounds).not.toBeNull()
+    expect(descriptionBounds!.x).toBeGreaterThanOrEqual(menuBounds!.x)
+    expect(descriptionBounds!.x + descriptionBounds!.width).toBeLessThanOrEqual(menuBounds!.x + menuBounds!.width)
+    await page.getByRole('menuitem', { name: /纯聊天/ }).click()
+    await expect.poll(() => app.calls('moss-bot:agent-mode-set').then((calls) => calls.at(-1))).toEqual({ mode: 'chat' })
+    expect(await page.getByRole('button', { name: '发送消息' }).isVisible()).toBe(true)
+
+    await page.evaluate(() => {
+      window.location.hash = '#/moss-bot'
+    })
+    const chat = page.locator('[data-moss-bot-chat]')
+    await chat.waitFor()
+    await expect.poll(() => chat.textContent()).toContain('纯聊天 · 未启用工具')
+  })
+
   it('renders ParamsPanel, shared Board with native + sticky cards, cross-layer links, memory distillation UI, and right chat', async () => {
     const page = await app.open({ scenario: 'mossBot', route: '/moss-bot' })
     await page.locator('[data-moss-bot-page]').waitFor()
@@ -545,6 +612,8 @@ describe('Moss Bot unified three-column board and dialogue', () => {
     await page.locator('[data-bot-bookmark="skills"]').click()
     const skillPanel = page.locator('[data-left-panel="skills"]')
     await skillPanel.waitFor()
+    await expect.poll(() => skillPanel.textContent()).toContain('第三方 OMP 扩展尚未导入')
+    await expect.poll(() => skillPanel.textContent()).toContain('导入前需要单独核验与授权')
     expect(await skillPanel.locator('[data-skills-section="playbooks"]').textContent()).toContain('文生图工作流')
     expect(await skillPanel.locator('[data-skills-section="playbooks"]').textContent()).toContain('LoRA 训练工作流')
     expect(await skillPanel.textContent()).toContain('记忆提炼技能')

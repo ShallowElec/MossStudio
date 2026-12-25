@@ -135,6 +135,8 @@ export function applyBotEvent(state: MossBotState, envelope: MossBotEventEnvelop
       return { ...state, seq: envelope.seq, skills: payload.skills }
     case 'permission-updated':
       return { ...state, seq: envelope.seq, permissionMode: payload.permissionMode }
+    case 'agent-mode-updated':
+      return { ...state, seq: envelope.seq, agentMode: payload.agentMode }
     case 'thinking-updated':
       return { ...state, seq: envelope.seq, thinkingLevel: payload.thinkingLevel }
     case 'stats-updated':

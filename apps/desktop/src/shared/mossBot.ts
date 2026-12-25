@@ -11,6 +11,8 @@ export type MossBotStickyKind = 'note' | 'prompt' | 'image' | 'checklist' | 'tas
  * - `auto`: standard autonomous execution; `policyFloor: 'approval'` and destructive actions still require approval.
  */
 export type MossBotPermissionMode = 'readonly' | 'plan' | 'confirm' | 'auto'
+export type MossBotAgentMode = 'standard' | 'chat' | 'omp'
+export type MossBotConversationScope = { type: 'global' } | { type: 'project'; projectId: string }
 
 export type MossBotThinkingLevel = 'off' | 'low' | 'medium' | 'high' | 'xhigh' | 'auto'
 
@@ -264,6 +266,10 @@ export interface MossBotThread {
   role: 'concierge' | 'worker' | 'maintenance'
   /** Bound Studio project ID for per-project concierge threads (`thp-*`). */
   studioProjectId?: string
+  /** Explicit resource scope for concierge conversations. Legacy project threads are migrated from studioProjectId. */
+  scope?: MossBotConversationScope
+  /** Optional project-scoped provider override; omitted means inherit the global Moss Bot provider. */
+  providerId?: string
   /** Worker topic key chosen by the concierge (scoped under `studioProjectId` when present). */
   projectKey?: string
   status: 'idle' | 'running' | 'error'
@@ -384,6 +390,7 @@ export interface MossBotState {
   streamId: string
   seq: number
   runtime: MossBotRuntimeInfo
+  agentMode: MossBotAgentMode
   permissionMode: MossBotPermissionMode
   thinkingLevel?: MossBotThinkingLevel
   stats?: Record<string, MossBotSessionStats>
@@ -403,6 +410,12 @@ export interface MossBotState {
   bookmarks?: MossBotBookmarksState
 }
 
+export interface MossBotConversationSnapshot {
+  activeThreadId: string
+  agentMode: MossBotAgentMode
+  threads: MossBotThread[]
+}
+
 export type MossBotEventPayload =
   | { kind: 'message-start'; threadId: string; message: MossBotMessage }
   | { kind: 'message-delta'; threadId: string; messageId: string; delta: string }
@@ -414,6 +427,7 @@ export type MossBotEventPayload =
   | { kind: 'templates-updated'; templates: MossBotStickyTemplate[] }
   | { kind: 'skills-updated'; skills: MossBotSkill[] }
   | { kind: 'permission-updated'; permissionMode: MossBotPermissionMode }
+  | { kind: 'agent-mode-updated'; agentMode: MossBotAgentMode }
   | { kind: 'thinking-updated'; thinkingLevel: MossBotThinkingLevel }
   | { kind: 'stats-updated'; stats: MossBotSessionStats }
   | { kind: 'self-edit-updated'; selfEditEnabled: boolean; maintenanceStatus?: 'off' | 'starting' | 'active' | 'stopping' }

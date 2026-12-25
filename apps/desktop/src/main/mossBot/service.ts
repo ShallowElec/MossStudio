@@ -5,7 +5,10 @@ import { extname, join } from 'node:path'
 import type { AiToolCall, AiToolResult } from '@shared/ai'
 import type {
   MossBotAttachment,
+  MossBotAgentMode,
   MossBotCardRef,
+  MossBotConversationSnapshot,
+  MossBotConversationScope,
   MossBotContextRef,
   MossBotMessage,
   MossBotPermissionMode,
@@ -22,6 +25,7 @@ import { agentPicturePath } from '../capabilities/agentPaths'
 import type { MainCapabilityDispatcher } from '../capabilities/dispatcher'
 import { codedError, errorCode } from '../lib/codedError'
 import { getSettings } from '../services/settings'
+import { getProject, listProjects } from '../services/projects'
 import { listBookmarks } from './bookmarkStore'
 import { createExclusiveBoardFile, deleteBoardFileIfExists, ensureBoardFile, listBoards, selectBoard, upsertStickyCard } from './boardStore'
 import {
@@ -66,6 +70,7 @@ import {
   ensureProjectThread,
   flushMossBotPersistence,
   getMossBotMaintenanceStatus,
+  getMossBotAgentMode,
   getMossBotPermissionMode,
   getMossBotSelfEditEnabled,
   getMossBotSelfEditGeneration,
@@ -79,6 +84,7 @@ import {
   replaceMossBotMessage,
   resetMossBotStateStore,
   setMossBotMaintenanceStatus,
+  setMossBotAgentModeState,
   setMossBotPermissionModeState,
   setMossBotSelfEditState,
   setMossBotThinkingLevelState,
@@ -414,6 +420,7 @@ const foldingProjects = new Set<string>()
 const statsByThread = new Map<string, MossBotSessionStats>()
 let cachedOmpVersion: string | null = null
 let boundDispatcher: MainCapabilityDispatcher | null = null
+let agentModeChanging = false
 
 export function computeCacheHitRate(tokens: { input: number; cacheRead: number; cacheWrite: number }): number | null {
   const totalPromptInput = tokens.input + tokens.cacheRead + tokens.cacheWrite
@@ -489,7 +496,13 @@ export function configureMossBotHost(options: {
 export async function getMossBotRuntimeInfo(): Promise<MossBotRuntimeInfo> {
   const settings = getSettings()
   const omp = await probeOmpBinary(settings.mossBotOmpPath)
-  const { resolved, missingDedicatedId, secretError } = resolveMossBotModelDetailed(settings)
+  const botState = loadMossBotState()
+  const activeThread = botState.threads.find((thread) => thread.id === botState.activeThreadId)
+  const activeScope =
+    activeThread?.scope ??
+    (activeThread?.studioProjectId ? { type: 'project' as const, projectId: activeThread.studioProjectId } : { type: 'global' as const })
+  const activeProviderId = activeScope.type === 'project' ? activeThread?.providerId : undefined
+  const { resolved, missingDedicatedId, secretError } = resolveMossBotModelDetailed(settings, activeProviderId)
   const toolCount = boundDispatcher
     ? boundDispatcher.list({ profile: 'atomic', source: 'moss-bot', excludePacks: EXCLUDED_CAPABILITY_PACKS }).actions.length
     : 0
@@ -507,7 +520,7 @@ export async function getMossBotRuntimeInfo(): Promise<MossBotRuntimeInfo> {
     providerId: resolved?.provider.id ?? null,
     providerName: resolved?.provider.name ?? null,
     model: resolved?.provider.model ?? null,
-    followsMainModel: resolved?.followsMainModel ?? !settings.mossBotProviderId,
+    followsMainModel: resolved?.followsMainModel ?? !(activeProviderId ?? settings.mossBotProviderId),
     activeToolCount: toolCount,
     runningThreads: [...sessions.values()].filter((s) => s.activeTurn !== null).length,
     ...(error ? { error } : {}),
@@ -544,6 +557,7 @@ export async function getMossBotState(): Promise<MossBotState> {
     streamId: cursor.streamId,
     seq: cursor.seq,
     runtime,
+    agentMode: state.agentMode,
     permissionMode: state.permissionMode,
     thinkingLevel: state.thinkingLevel,
     ...(statsByThread.size ? { stats: Object.fromEntries(statsByThread.entries()) } : {}),
@@ -687,6 +701,7 @@ async function encodePromptImages(
  */
 async function ensureSession(thread: MossBotThread, boardId?: string): Promise<SessionSlot> {
   if (getSettings().mossBotEnabled !== true) throw codedError('E_FEATURE_OFF', '请先在设置 › 功能中打开 Moss Bot')
+  if (agentModeChanging) throw codedError('E_MOSS_BOT_BUSY', 'Moss Bot 正在切换模式，请稍候再试')
   if (!boundDispatcher || !boundRendererRunner) throw codedError('E_MOSS_BOT_INIT', 'Moss Bot 服务尚未初始化')
 
   const existing = sessions.get(thread.id)
@@ -731,7 +746,15 @@ async function ensureSession(thread: MossBotThread, boardId?: string): Promise<S
     if (!omp.found || !omp.launch) {
       throw codedError('E_OMP_MISSING', 'Moss Bot 尚未就绪，请点击「准备 Moss Bot」完成初始化')
     }
-    const { resolved, missingDedicatedId, secretError } = resolveMossBotModelDetailed(settings)
+    const scope =
+      thread.role === 'concierge'
+        ? (thread.scope ??
+          (thread.studioProjectId ? { type: 'project' as const, projectId: thread.studioProjectId } : { type: 'global' as const }))
+        : undefined
+    const { resolved, missingDedicatedId, secretError } = resolveMossBotModelDetailed(
+      settings,
+      scope?.type === 'project' ? thread.providerId : undefined,
+    )
     if (missingDedicatedId) {
       throw codedError('E_MOSS_BOT_NO_MODEL', '所选的 Moss Bot 专属模型已被移除，请在 设置 › 语言模型 中重新选择')
     }
@@ -742,7 +765,10 @@ async function ensureSession(thread: MossBotThread, boardId?: string): Promise<S
       throw codedError('E_MOSS_BOT_NO_MODEL', '请先在 设置 › 语言模型 中连接至少一个语言模型')
     }
 
-    const ownerProjectId = thread.studioProjectId
+    const agentMode = thread.role === 'concierge' ? getMossBotAgentMode() : 'standard'
+    const pureChat = thread.role === 'concierge' && agentMode === 'chat'
+    const ownerProjectId =
+      pureChat || scope?.type === 'global' ? undefined : scope?.type === 'project' ? scope.projectId : thread.studioProjectId
     let ownerManifest = ownerProjectId ? getProjectManifest(ownerProjectId) : null
     // Auto-fold pending mid-project pack changes strictly on concierge cold-start/respawn when ALL project slots are idle.
     if (
@@ -768,6 +794,7 @@ async function ensureSession(thread: MossBotThread, boardId?: string): Promise<S
     const unattended = thread.role === 'worker' && thread.projectKey?.startsWith('ext:') === true
     const dispatcher = boundDispatcher
     const toolBundle = buildMossBotTools({
+      agentMode,
       unattended,
       dispatcher: unattended
         ? {
@@ -784,6 +811,7 @@ async function ensureSession(thread: MossBotThread, boardId?: string): Promise<S
             },
           }
         : dispatcher,
+      ...(scope ? { scope } : {}),
       threadId: thread.id,
       role: thread.role,
       boardId,
@@ -804,12 +832,13 @@ async function ensureSession(thread: MossBotThread, boardId?: string): Promise<S
           }
         : undefined,
       getBoardId: () => {
+        if (scope?.type === 'global') return undefined
         const current = sessions.get(thread.id)
         return resolveSessionBoardId({
           turnBoardId: current?.activeTurn?.turnBoardId,
           lastTurnBoardId: current?.lastTurnBoardId,
           initialBoardId: boardId,
-          activeBoardId: listBoards().activeBoardId,
+          activeBoardId: ownerManifest?.activeBoardId ?? listBoards().activeBoardId,
         })
       },
       getTurnId: () => sessions.get(thread.id)?.activeTurn?.messageId ?? null,
@@ -846,11 +875,11 @@ async function ensureSession(thread: MossBotThread, boardId?: string): Promise<S
         if (unattended) return
         pushMossBotEvent({ kind: 'tool-step', threadId: thread.id, messageId: turn!.messageId, step: { ...step } })
       },
-      dispatchWorker: thread.role === 'concierge' ? (input) => dispatchWorkerTask(input, thread.studioProjectId) : undefined,
+      dispatchWorker: thread.role === 'concierge' ? (input) => dispatchWorkerTask(input, ownerProjectId) : undefined,
       readWorkerStatus: thread.role === 'concierge' ? readWorkersSummary : undefined,
     })
 
-    const signature = `${resolved.signature}|${omp.path}|${toolBundle.policySignature}|${thread.sessionId}|${unattended}`
+    const signature = `${resolved.signature}|${omp.path}|${agentMode}|${toolBundle.policySignature}|${thread.sessionId}|${unattended}`
     if (canReuse && existing && existing.signature === signature && lifecycleGen === gen) {
       existing.lastActiveAt = Date.now()
       if (existing.idleTimer) clearTimeout(existing.idleTimer)
@@ -881,6 +910,7 @@ async function ensureSession(thread: MossBotThread, boardId?: string): Promise<S
     mkdirSync(sessionDir, { recursive: true })
     const promptCtx = {
       staticHead: true,
+      agentMode,
       toolPackDirectory:
         thread.role === 'maintenance'
           ? '## 维护进程工具边界（静态前缀）\n- 仅挂载系统诊断/运行态（system.runtime）、模型库（models.catalog）、远程主机（remote.hosts）与 Bot 自我升级维护工具。\n- 不包含画布创作、生图或漫画连载工具。'
@@ -1233,12 +1263,48 @@ async function startTurn(
   opts?: { boardId?: string; onFinish?: ActiveTurn['onFinish']; delegation?: DelegatedTurn },
 ): Promise<{ messageId: string; threadId: string }> {
   if (getSettings().mossBotEnabled !== true) throw codedError('E_FEATURE_OFF', '请先在设置 › 功能中打开 Moss Bot')
+  if (agentModeChanging) throw codedError('E_MOSS_BOT_BUSY', 'Moss Bot 正在切换模式，请稍候再试')
   const startGen = lifecycleGen
   const startSelfEditGen = getMossBotSelfEditGeneration()
   const state = loadMossBotState()
   const threadId = input.threadId || MAIN_THREAD_ID
   const thread = state.threads.find((t) => t.id === threadId)
   if (!thread) throw codedError('E_MOSS_BOT_THREAD', '找不到这个对话线程')
+  const scope =
+    thread.role === 'concierge'
+      ? (thread.scope ??
+        (thread.studioProjectId ? { type: 'project' as const, projectId: thread.studioProjectId } : { type: 'global' as const }))
+      : thread.studioProjectId
+        ? { type: 'project' as const, projectId: thread.studioProjectId }
+        : undefined
+  const pureChat = thread.role === 'concierge' && state.agentMode === 'chat'
+  let contextRefs = input.contextRefs
+  if (pureChat && contextRefs?.length) {
+    throw codedError('E_MOSS_BOT_MODE', '纯聊天模式不能读取画布、项目或画板引用；请切换到标准创作或通用 Agent 模式')
+  }
+  if (thread.role === 'concierge' && scope?.type === 'global' && contextRefs?.some((ref) => ref.kind === 'canvas')) {
+    throw codedError('E_MOSS_BOT_SCOPE', '全局对话不能读取项目画布引用')
+  }
+  if (thread.role === 'concierge' && scope?.type === 'project' && contextRefs?.some((ref) => ref.kind === 'canvas')) {
+    const project = getProject(scope.projectId)
+    if (!project) throw codedError('E_MOSS_BOT_SCOPE', '项目范围绑定的项目已不存在')
+    contextRefs = contextRefs.map((ref) => {
+      if (ref.kind !== 'canvas') return ref
+      const canvas = project.canvases.find((item) => item.id === ref.targetId)
+      if (!canvas) throw codedError('E_MOSS_BOT_SCOPE', '项目范围对话不能读取其他项目的画布引用')
+      return {
+        ...ref,
+        title: canvas.title,
+        subtitle: `${canvas.width}×${canvas.height}`,
+        preview: canvas.prompt.slice(0, 400),
+        payload: JSON.stringify(canvas).slice(0, 16_000),
+      }
+    })
+  }
+  if (thread.title === '新对话' && input.message.trim()) {
+    const title = input.message.trim().split(/\r?\n/, 1)[0]?.slice(0, 48)
+    if (title) updateMossBotThread(threadId, { title })
+  }
   const delegated = !!opts?.delegation
   if (delegated !== (thread.role === 'worker' && thread.projectKey?.startsWith('ext:') === true)) {
     throw codedError('E_MOSS_BOT_THREAD', '委派线程只能通过外部任务使用')
@@ -1247,7 +1313,7 @@ async function startTurn(
   if (thread.role === 'maintenance' && !getMossBotSelfEditEnabled()) {
     throw codedError('E_MAINTENANCE_OFF', '请先开启「维护模式」再发送维护指令')
   }
-  if (thread.studioProjectId && foldingProjects.has(thread.studioProjectId)) {
+  if (scope?.type === 'project' && foldingProjects.has(scope.projectId)) {
     throw codedError('E_MOSS_BOT_BUSY', '项目工具集正在固化，请稍候再发送')
   }
   const existingSlot = sessions.get(threadId)
@@ -1255,13 +1321,13 @@ async function startTurn(
     if (input.attachments?.length) {
       throw codedError('E_MOSS_BOT_STEER', '追加纠偏暂不支持附带新图片，请等待当前回复结束或停止后再发图')
     }
-    if (!input.message.trim() && !(input.contextRefs?.length ?? 0)) {
+    if (!input.message.trim() && !(contextRefs?.length ?? 0)) {
       throw codedError('E_MOSS_BOT_STEER', '追加纠偏需要输入文字或引用内容')
     }
     const turn = existingSlot.activeTurn
     const client = existingSlot.client
     if (!client) throw codedError('E_MOSS_BOT_BUSY', '引擎正在启动，请稍候')
-    const ompMessage = buildOmpPromptWithContext(input.message, input.contextRefs)
+    const ompMessage = buildOmpPromptWithContext(input.message, contextRefs)
     await client.steer(ompMessage)
     const steerMsg: MossBotMessage = {
       id: `msg-${randomUUID().slice(0, 8)}`,
@@ -1269,7 +1335,7 @@ async function startTurn(
       role: 'user',
       text: input.message,
       createdAt: new Date().toISOString(),
-      ...(input.contextRefs?.length ? { contextRefs: input.contextRefs } : {}),
+      ...(contextRefs?.length ? { contextRefs } : {}),
     }
     appendMossBotMessage(threadId, steerMsg)
     pushMossBotEvent({ kind: 'message-done', threadId, message: steerMsg })
@@ -1282,7 +1348,10 @@ async function startTurn(
   const supportsVision =
     existingSlot?.supportsVision ??
     (() => {
-      const provider = resolveMossBotModelDetailed(getSettings()).resolved?.provider
+      const provider = resolveMossBotModelDetailed(
+        getSettings(),
+        scope?.type === 'project' && thread.role === 'concierge' ? thread.providerId : undefined,
+      ).resolved?.provider
       return provider ? !provider.noImageInput && provider.kind !== 'ollama' : true
     })()
   const { intentCount = 0, referenceCount = 0 } = opts?.delegation ?? {}
@@ -1300,8 +1369,12 @@ async function startTurn(
   }
   const slot = await ensureSession(thread, opts?.boardId)
   opts?.delegation?.signal.throwIfAborted()
+  if (agentModeChanging) throw codedError('E_MOSS_BOT_BUSY', 'Moss Bot 正在切换模式，请稍候再试')
+  if (lifecycleGen !== startGen || getSettings().mossBotEnabled !== true) {
+    throw codedError('E_OMP_CLOSED', 'Moss Bot 引擎状态已变更，请重试')
+  }
   if (delegated && !slot.supportsVision) images.length = 0
-  if (thread.studioProjectId && foldingProjects.has(thread.studioProjectId)) {
+  if (scope?.type === 'project' && foldingProjects.has(scope.projectId)) {
     throw codedError('E_MOSS_BOT_BUSY', '项目工具集正在固化，请稍候再发送')
   }
   if (!slot.client || sessions.get(threadId) !== slot || slot.activeTurn) {
@@ -1309,9 +1382,12 @@ async function startTurn(
   }
 
   // Resolve and validate turnBoardId BEFORE mutating thread running state or slot settlement.
-  let turnBoardId = opts?.boardId ?? listBoards().activeBoardId
-  if (thread.studioProjectId && resolveProjectIdForBoard(turnBoardId) !== thread.studioProjectId) {
-    turnBoardId = getProjectManifest(thread.studioProjectId).activeBoardId
+  let turnBoardId =
+    pureChat || scope?.type === 'global'
+      ? undefined
+      : (opts?.boardId ?? (scope?.type === 'project' ? getProjectManifest(scope.projectId).activeBoardId : listBoards().activeBoardId))
+  if (scope?.type === 'project' && turnBoardId && resolveProjectIdForBoard(turnBoardId) !== scope.projectId) {
+    turnBoardId = getProjectManifest(scope.projectId).activeBoardId
   }
 
   const userMsg: MossBotMessage = {
@@ -1321,7 +1397,7 @@ async function startTurn(
     text: delegated ? redactMossBotSecrets(input.message, slot.secret) : input.message,
     createdAt: new Date().toISOString(),
     ...(meta.length ? { attachments: meta } : {}),
-    ...(input.contextRefs?.length ? { contextRefs: input.contextRefs } : {}),
+    ...(contextRefs?.length ? { contextRefs } : {}),
   }
   appendMossBotMessage(threadId, userMsg)
   pushMossBotEvent({ kind: 'message-done', threadId, message: userMsg })
@@ -1366,9 +1442,13 @@ async function startTurn(
   if (delegated && thread.projectKey) pendingWorkerKeys.delete(thread.projectKey)
 
   try {
-    const turnProjectId = thread.studioProjectId ?? resolveProjectIdForBoard(turnBoardId)
-    // Lobby/unbound threads run full toolset by design; only emit `<tool_pack_delta>` for project-bound sessions.
-    const turnManifest = thread.studioProjectId ? getProjectManifest(thread.studioProjectId) : null
+    const turnProjectId =
+      pureChat || scope?.type === 'global'
+        ? undefined
+        : scope?.type === 'project'
+          ? scope.projectId
+          : (thread.studioProjectId ?? resolveProjectIdForBoard(turnBoardId))
+    const turnManifest = scope?.type === 'project' ? getProjectManifest(scope.projectId) : null
     const packDelta = turnManifest ? buildProjectToolPackDelta(turnManifest) : null
     // Drain all queued thinking-level updates regardless of earlier failures; bound retries per failed target.
     const failedThinkingTargets = new Set<MossBotThinkingLevel>()
@@ -1398,7 +1478,7 @@ async function startTurn(
       finishTurn(slot, { status: 'aborted', errorMessage: '维护模式已关闭，已取消本次发送。', settled: true })
       throw codedError('E_MAINTENANCE_OFF', '维护模式已关闭，请重新开启后再发送维护指令')
     }
-    let ompPrompt = buildOmpPromptWithContext(input.message, input.contextRefs)
+    let ompPrompt = buildOmpPromptWithContext(input.message, contextRefs)
     if (intent.length && opts?.delegation) {
       const { intentCaptions, onVision } = opts.delegation
       const mode = images.length === visibleCount ? 'native' : intentCaptions?.length ? 'caption-fallback' : 'none'
@@ -1416,31 +1496,45 @@ async function startTurn(
         meta.map((item, index) => index + 1 + '. ' + item.path).join('\n') +
         '\nUse studio.projects.import_image and studio.wires.connect to add these files to the canvas. Preserve the requested input mode and report unsupported modes without falling back to text-only generation.'
     }
-    const boardMeta = listBoards().boards.find((b) => b.id === turnBoardId)
-    const policy = boundDispatcher
-      ? buildDynamicPolicyDigest(
-          boundDispatcher,
-          getSettings(),
-          delegated ? 'auto' : getMossBotPermissionMode(),
-          !delegated && getMossBotSelfEditEnabled(),
-        )
-      : { text: '', signature: '' }
-    const syncRes = buildProjectSyncBlock({
-      prev: {
-        memoryKey: slot.lastMemoryKey,
-        hadMemory: slot.lastHadMemory,
-        policySig: slot.lastPolicySig,
-        boardKey: slot.lastBoardKey,
-        toolPackSig: slot.lastToolPackSig,
-        seq: slot.projectSyncSeq,
-      },
-      projectId: turnProjectId,
-      boardId: turnBoardId,
-      boardTitle: boardMeta?.title,
-      policyText: policy.text,
-      policySig: policy.signature,
-      ...(packDelta ? { toolPackDelta: packDelta.text, toolPackSig: packDelta.sig } : {}),
-    })
+    const boardMeta = pureChat ? undefined : listBoards().boards.find((b) => b.id === turnBoardId)
+    const policy =
+      !pureChat && boundDispatcher
+        ? buildDynamicPolicyDigest(
+            boundDispatcher,
+            getSettings(),
+            delegated ? 'auto' : getMossBotPermissionMode(),
+            !delegated && getMossBotSelfEditEnabled(),
+          )
+        : { text: '', signature: '' }
+    const syncRes: ProjectSyncResult = pureChat
+      ? {
+          block: '',
+          changed: false,
+          nextMarkers: {
+            memoryKey: slot.lastMemoryKey,
+            hadMemory: slot.lastHadMemory,
+            policySig: slot.lastPolicySig,
+            boardKey: slot.lastBoardKey,
+            toolPackSig: slot.lastToolPackSig,
+            seq: slot.projectSyncSeq,
+          },
+        }
+      : buildProjectSyncBlock({
+          prev: {
+            memoryKey: slot.lastMemoryKey,
+            hadMemory: slot.lastHadMemory,
+            policySig: slot.lastPolicySig,
+            boardKey: slot.lastBoardKey,
+            toolPackSig: slot.lastToolPackSig,
+            seq: slot.projectSyncSeq,
+          },
+          projectId: turnProjectId,
+          boardId: turnBoardId,
+          boardTitle: boardMeta?.title,
+          policyText: policy.text,
+          policySig: policy.signature,
+          ...(packDelta ? { toolPackDelta: packDelta.text, toolPackSig: packDelta.sig } : {}),
+        })
     if (syncRes.changed && syncRes.block) {
       ompPrompt = `${syncRes.block}\n\n${ompPrompt}`
     }
@@ -1556,6 +1650,22 @@ export function setMossBotPermissionMode(mode: MossBotPermissionMode): Promise<M
   })
 }
 
+export async function setMossBotAgentMode(mode: MossBotAgentMode): Promise<MossBotAgentMode> {
+  if (getMossBotAgentMode() === mode) return mode
+  if (agentModeChanging) throw codedError('E_MOSS_BOT_BUSY', 'Moss Bot 正在切换模式，请稍候再试')
+  if ([...sessions.values()].some((slot) => slot.activeTurn)) {
+    throw codedError('E_MOSS_BOT_BUSY', 'Moss Bot 正在回复或执行任务，请等待完成后再切换模式')
+  }
+  agentModeChanging = true
+  try {
+    const next = setMossBotAgentModeState(mode)
+    await invalidateMossBotSessions()
+    return next
+  } finally {
+    agentModeChanging = false
+  }
+}
+
 export async function setMossBotThinkingLevel(level: MossBotThinkingLevel): Promise<MossBotThinkingLevel> {
   const next = setMossBotThinkingLevelState(level)
   // Live hot-switch across all warm OMP processes without restarting so prompt cache stays 100% intact.
@@ -1625,6 +1735,68 @@ export async function resetMossBotConversation(): Promise<MossBotState> {
   return getMossBotState()
 }
 
+export function listMossBotConversations(): MossBotConversationSnapshot {
+  const state = loadMossBotState()
+  return {
+    activeThreadId: state.activeThreadId,
+    agentMode: state.agentMode,
+    threads: state.threads.filter((thread) => thread.role === 'concierge').map((thread) => ({ ...thread })),
+  }
+}
+
+export function createMossBotConversation(scope: MossBotConversationScope = { type: 'global' }): MossBotThread {
+  if (getSettings().mossBotEnabled !== true) throw codedError('E_FEATURE_OFF', '请先在设置 › 功能中打开 Moss Bot')
+  if (scope.type === 'project' && !listProjects().some((project) => project.id === scope.projectId)) {
+    throw codedError('E_MOSS_BOT_SCOPE', '找不到这个项目，无法创建项目范围对话')
+  }
+  const state = loadMossBotState()
+  const now = new Date().toISOString()
+  const id = `th_${randomUUID().replace(/-/g, '')}`
+  const thread: MossBotThread = {
+    id,
+    title: '新对话',
+    role: 'concierge',
+    scope,
+    ...(scope.type === 'project' ? { studioProjectId: scope.projectId } : {}),
+    status: 'idle',
+    sessionId: randomUUID(),
+    createdAt: now,
+    updatedAt: now,
+  }
+  state.threads = [...state.threads, thread]
+  state.messages[id] = []
+  state.activeThreadId = id
+  persistMossBotState()
+  pushMossBotEvent({ kind: 'thread-updated', thread })
+  return thread
+}
+
+export function setMossBotConversationProvider(threadId: string, providerId: string | null): MossBotThread {
+  const state = loadMossBotState()
+  const thread = state.threads.find((item) => item.id === threadId && item.role === 'concierge')
+  if (!thread) throw codedError('E_MOSS_BOT_THREAD', '找不到这个对话')
+  const scope =
+    thread.scope ?? (thread.studioProjectId ? { type: 'project' as const, projectId: thread.studioProjectId } : { type: 'global' as const })
+  if (scope.type !== 'project') throw codedError('E_MOSS_BOT_SCOPE', '全局对话使用全局模型设置')
+  const session = sessions.get(threadId)
+  if (session?.activeTurn || (session && !session.client)) throw codedError('E_MOSS_BOT_BUSY', '当前回复还在生成中，请稍后切换模型')
+  if (providerId !== null && !resolveMossBotModelDetailed(getSettings(), providerId).resolved) {
+    throw codedError('E_MOSS_BOT_NO_MODEL', '所选模型不可用，请在模型列表中重新选择')
+  }
+  const updated = updateMossBotThread(threadId, { providerId: providerId ?? undefined })
+  if (!updated) throw codedError('E_MOSS_BOT_THREAD', '找不到这个对话')
+  return updated
+}
+
+export function activateMossBotConversation(threadId: string): MossBotThread {
+  const state = loadMossBotState()
+  const thread = state.threads.find((item) => item.id === threadId)
+  if (!thread || thread.role !== 'concierge') throw codedError('E_MOSS_BOT_THREAD', '找不到这个对话')
+  state.activeThreadId = threadId
+  persistMossBotState()
+  return { ...thread }
+}
+
 export function getMossBotProject(
   projectId: string,
   title?: string,
@@ -1638,6 +1810,7 @@ export function getMossBotProject(
     title: title?.trim().slice(0, 80) || manifest.boards[0]?.title || '项目对话',
     role: 'concierge',
     studioProjectId: manifest.projectId,
+    scope: { type: 'project', projectId: manifest.projectId },
     status: 'idle',
     sessionId: manifest.session.ompSessionId,
     createdAt: manifest.createdAt,

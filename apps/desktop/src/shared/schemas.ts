@@ -1227,6 +1227,21 @@ export const schemas = {
       }
     }),
 
+  mossBotThreadCreate: z
+    .object({
+      scope: z
+        .discriminatedUnion('type', [
+          z.object({ type: z.literal('global') }).strict(),
+          z.object({ type: z.literal('project'), projectId: z.string().min(1).max(120) }).strict(),
+        ])
+        .optional(),
+    })
+    .strict()
+    .optional(),
+  mossBotThreadActivate: z.object({ threadId: z.string().min(1).max(120) }).strict(),
+  mossBotThreadProviderSet: z.object({ threadId: z.string().min(1).max(120), providerId: z.string().min(1).max(120).nullable() }).strict(),
+  mossBotAgentModeSet: z.object({ mode: z.enum(['standard', 'chat', 'omp']) }).strict(),
+
   mossBotStop: z
     .object({
       threadId: z.string().min(1).max(120).optional(),

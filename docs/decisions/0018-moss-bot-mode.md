@@ -2,6 +2,7 @@
 status: proposed
 date: 2026-12-21
 amends: ADR-0016
+amended-by: ADR-0020
 ---
 
 # ADR-0018: Moss Bot unified notebook mode powered by omp RPC

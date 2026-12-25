@@ -2,7 +2,13 @@ import { createHash } from 'node:crypto'
 import { nativeTheme } from 'electron'
 import { z } from 'zod'
 import type { AiToolCall, AiToolResult } from '@shared/ai'
-import { ALL_CAPABILITY_PACKS, isMutatingEffects, projectCapabilities, type CapabilityId } from '@shared/capabilities'
+import {
+  ALL_CAPABILITY_PACKS,
+  isMutatingEffects,
+  projectCapabilities,
+  type ActionDescriptor,
+  type CapabilityId,
+} from '@shared/capabilities'
 import {
   EXCLUDED_CAPABILITY_PACKS,
   NATIVE_TOOL_TO_PACK,
@@ -14,6 +20,8 @@ import {
 } from '@shared/mossBotToolPacks'
 import { Events } from '@shared/channels'
 import type {
+  MossBotAgentMode,
+  MossBotConversationScope,
   MossBotBoard,
   MossBotBoardSummary,
   MossBotBookmarksState,
@@ -592,6 +600,7 @@ export function capabilityWireName(id: string): string {
 
 export interface MossBotToolBridgeOptions {
   dispatcher: MainCapabilityDispatcher
+  agentMode?: MossBotAgentMode
   unattended?: boolean
   threadId: string
   role: 'concierge' | 'worker' | 'maintenance'
@@ -599,6 +608,7 @@ export interface MossBotToolBridgeOptions {
   boardId?: string
   /** Optional fixed Studio project ID (prevents L2 memory scope drift inside project sessions). */
   studioProjectId?: string
+  scope?: MossBotConversationScope
   /** Optional resolver mapping a board ID (incl. `pb-*` sheets) to its owning Studio project ID. */
   resolveProjectId?: (boardId?: string | null) => string | undefined
   /** Optional dynamic getter so active project board switches update L2 memory scope without restarting OMP. */
@@ -760,6 +770,30 @@ function assertNotAborted(signal: AbortSignal): void {
   if (signal.aborted) throw codedError('E_ABORTED', '操作已取消')
 }
 
+export function scopeAllowsAction(
+  scope: MossBotConversationScope | undefined,
+  action: Pick<ActionDescriptor, 'id' | 'scope'>,
+  args: Record<string, unknown>,
+): { allowed: true; args: Record<string, unknown> } | { allowed: false; error: string } {
+  if (!scope) return { allowed: true, args }
+  if (scope.type === 'global') {
+    return action.scope === 'project' ? { allowed: false, error: '全局对话不能读取或修改项目内容' } : { allowed: true, args }
+  }
+  if (
+    action.id === 'studio.projects.list' ||
+    action.id === 'studio.projects.open' ||
+    action.id === 'studio.projects.create' ||
+    action.id === 'studio.projects.delete'
+  ) {
+    return { allowed: false, error: '项目范围对话不能访问其他项目' }
+  }
+  if (action.id === 'studio.projects.get') return { allowed: true, args: { ...args, id: scope.projectId } }
+  if (typeof args.projectId === 'string' && args.projectId !== scope.projectId) {
+    return { allowed: false, error: '项目范围对话只能访问绑定的项目' }
+  }
+  return { allowed: true, args }
+}
+
 /**
  * Build the complete `set_host_tools` surface for a Moss Bot `omp` session:
  * every enabled MossStudio capability from `MainCapabilityDispatcher` plus
@@ -781,6 +815,7 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
     : {
         ...staticProjected,
         actions: staticProjected.actions.filter((action) => {
+          if (!scopeAllowsAction(options.scope, action, {}).allowed) return false
           if (!options.packs) return true
           const toolPack = resolveActionToolPack(action.packId, action.id)
           return toolPack !== null && effectivePackSet.has(toolPack)
@@ -823,12 +858,18 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
   const requestApproval = options.requestApproval ?? capabilityApprovalQueue.requestApproval.bind(capabilityApprovalQueue)
   const allowed = new Set<string>(projected.actions.map((action) => action.id))
   // Strictly static head signature: permissionMode, skills, featureFlags, and boardId NEVER bust OMP prefix cache.
-  const policySignature = `${options.role}|packs:${isMaintenance ? 'maintenance' : effectivePacks.join(',')}|actions:${[...allowed].sort().join(',')}`
+  const policySignature = `${options.role}|mode:${options.agentMode ?? 'standard'}|packs:${isMaintenance ? 'maintenance' : effectivePacks.join(',')}|actions:${[...allowed].sort().join(',')}`
   const capabilityDirectory = buildCapabilityDirectory(options.dispatcher, settings)
   const skillDirectory = buildSkillDirectoryPrompt(options.dispatcher)
-  const getActiveBoardId = (): string | undefined => options.getBoardId?.() ?? options.boardId ?? listBoards().activeBoardId
-  const getActiveProjectId = (): string | undefined =>
-    options.studioProjectId ?? (options.resolveProjectId ?? tryParseProjectIdFromBoardId)(getActiveBoardId())
+  const getActiveBoardId = (): string | undefined => {
+    if (options.scope?.type === 'global') return undefined
+    return options.getBoardId?.() ?? options.boardId ?? listBoards().activeBoardId
+  }
+  const getActiveProjectId = (): string | undefined => {
+    if (options.scope?.type === 'global') return undefined
+    if (options.scope?.type === 'project') return options.scope.projectId
+    return options.studioProjectId ?? (options.resolveProjectId ?? tryParseProjectIdFromBoardId)(getActiveBoardId())
+  }
   const resolveToolProjectScope = (
     requested?: 'global' | 'project',
   ): { scope: 'global' | 'project'; projectId?: string } | { error: string } => {
@@ -1092,10 +1133,13 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
       loadMode: 'essential',
       execute: async (args, ctx) => {
         assertNotAborted(ctx.signal)
+        const scoped = scopeAllowsAction(options.scope, action, args)
+        if (!scoped.allowed) return { content: JSON.stringify({ ok: false, error: scoped.error }), isError: true }
+        const scopedArgs = scoped.args
         const perm = getPermissionMode()
         const mutating = isMutatingEffects(action.effects)
         if (perm === 'confirm' && mutating && action.policyFloor === 'auto') {
-          const valid = options.dispatcher.registry.validateInput(action.id, args)
+          const valid = options.dispatcher.registry.validateInput(action.id, scopedArgs)
           if (!valid.ok) return { content: JSON.stringify({ error: valid.error }), isError: true }
           const summary = options.dispatcher.registry.summarizeAction(action.id, valid.data)
           const approved = await requestApproval(
@@ -1136,7 +1180,7 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
         const result = await options.dispatcher.execute({
           callId: ctx.toolCallId,
           name: action.id,
-          arguments: args,
+          arguments: scopedArgs,
           mode: afterPerm === 'plan' ? 'advanced' : 'auto',
           readOnly: afterPerm === 'readonly',
           source: 'moss-bot',
@@ -1283,7 +1327,9 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
         }
         const perm = getPermissionMode()
         const mutating = isMutatingEffects(registered.effects)
-        const callArgs = parsed.args ?? {}
+        const scoped = scopeAllowsAction(options.scope, registered, parsed.args ?? {})
+        if (!scoped.allowed) return { content: JSON.stringify({ ok: false, error: scoped.error }), isError: true }
+        const callArgs = scoped.args
         if (perm === 'confirm' && mutating && registered.policyFloor === 'auto') {
           const valid = options.dispatcher.registry.validateInput(registered.id, callArgs)
           if (!valid.ok) return { content: JSON.stringify({ error: valid.error }), isError: true }
@@ -1781,7 +1827,7 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
         const parsed = nativeMemoryRecallSchema.parse(args)
         const matches = recallMemory(parsed.query, {
           projectId: getActiveProjectId(),
-          scope: parsed.scope,
+          scope: options.scope?.type === 'global' ? 'global' : parsed.scope,
           includeArchived: parsed.includeArchived,
           trackHits: true,
           onHitsPersisted: (overview) => options.onMemoryChanged(overview),
@@ -2990,12 +3036,13 @@ export function buildMossBotTools(options: MossBotToolBridgeOptions): BuiltMossB
     }),
   ].sort((a, b) => a.name.localeCompare(b.name))
 
+  const pureChat = options.role === 'concierge' && options.agentMode === 'chat'
   return {
-    tools: sortedTools,
+    tools: pureChat ? [] : sortedTools,
     policySignature,
-    capabilityCount: capabilityTools.length,
-    capabilityDirectory,
-    skillDirectory,
-    packs: effectivePacks,
+    capabilityCount: pureChat ? 0 : capabilityTools.length,
+    capabilityDirectory: pureChat ? '' : capabilityDirectory,
+    skillDirectory: pureChat ? '' : skillDirectory,
+    packs: pureChat ? [] : effectivePacks,
   }
 }

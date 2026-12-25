@@ -470,7 +470,10 @@ export interface MossBotModelResolution {
  * to a different provider. Credential-store read failures are surfaced via
  * `secretError` so `getMossBotState()` never crashes the workspace.
  */
-export function resolveMossBotModelDetailed(settings: Pick<Settings, 'languageProviderId' | 'mossBotProviderId'>): MossBotModelResolution {
+export function resolveMossBotModelDetailed(
+  settings: Pick<Settings, 'languageProviderId' | 'mossBotProviderId'>,
+  providerOverrideId?: string,
+): MossBotModelResolution {
   const providers = listProviders()
   const readSecret = (providerId: string): { apiKey: string } | { secretError: string } => {
     try {
@@ -480,9 +483,10 @@ export function resolveMossBotModelDetailed(settings: Pick<Settings, 'languagePr
       return { secretError: error instanceof Error ? error.message : String(error) }
     }
   }
-  if (settings.mossBotProviderId) {
-    const dedicated = providers.find((item) => item.id === settings.mossBotProviderId)
-    if (!dedicated) return { resolved: null, missingDedicatedId: settings.mossBotProviderId }
+  const dedicatedProviderId = providerOverrideId ?? settings.mossBotProviderId
+  if (dedicatedProviderId) {
+    const dedicated = providers.find((item) => item.id === dedicatedProviderId)
+    if (!dedicated) return { resolved: null, missingDedicatedId: dedicatedProviderId }
     const cred = readSecret(dedicated.id)
     if ('secretError' in cred) return { resolved: null, secretError: cred.secretError }
     const keyHash = createHash('sha256').update(cred.apiKey).digest('hex').slice(0, 12)

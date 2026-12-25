@@ -19,6 +19,7 @@ import {
 import { useEffect, useRef, useState } from 'react'
 import { languageProvider, type AiProviderInfo } from '@shared/ai'
 import type {
+  MossBotAgentMode,
   MossBotAttachment,
   MossBotCardRef,
   MossBotContextRef,
@@ -53,6 +54,7 @@ import { duration } from '../../lib/format'
 import { ApprovalDock } from '../studio/assistant/ApprovalDock'
 import type { PendingApproval } from '../studio/assistant/collabClient'
 import { MossBotContextTray, MossBotMessageContextRefs } from './MossBotContextTray'
+import { MossBotModePicker } from './MossBotModePicker'
 import { MossBotOnboarding } from './MossBotOnboarding'
 
 const QUICK_PROMPTS = [
@@ -161,6 +163,8 @@ export interface MossBotChatProps {
   /** Omit when embedded inside `StudioSidebar` so no nested `<aside>` landmark is rendered. */
   width?: number
   runtime: MossBotRuntimeInfo
+  agentMode: MossBotAgentMode
+  agentModeChanging?: boolean
   permissionMode: MossBotPermissionMode
   thinkingLevel?: MossBotThinkingLevel
   stats?: MossBotSessionStats | null
@@ -199,6 +203,7 @@ export interface MossBotChatProps {
   onClearContextRefs?: () => void
   onFocusContextRef?: (ref: MossBotContextRef) => void
   onSelectProvider: (providerId: string | null) => Promise<void>
+  onSelectAgentMode: (mode: MossBotAgentMode) => Promise<void>
   onSelectPermissionMode: (mode: MossBotPermissionMode) => Promise<void>
   onSelectThinkingLevel?: (level: MossBotThinkingLevel) => Promise<void>
   onOpenConsole?: () => void
@@ -214,6 +219,8 @@ export interface MossBotChatProps {
 export function MossBotChat({
   width,
   runtime,
+  agentMode,
+  agentModeChanging = false,
   permissionMode,
   thinkingLevel = 'off',
   stats = null,
@@ -246,6 +253,7 @@ export function MossBotChat({
   onClearContextRefs,
   onFocusContextRef,
   onSelectProvider,
+  onSelectAgentMode,
   onSelectPermissionMode,
   onSelectThinkingLevel,
   onOpenConsole,
@@ -380,9 +388,21 @@ export function MossBotChat({
               </div>
               <span
                 className="truncate text-micro leading-tight text-ink-2"
-                title={ready ? `${runtime.activeToolCount} 项能力 · ${enabledSkillCount} 项已启用技能` : undefined}
+                title={
+                  ready
+                    ? agentMode === 'chat'
+                      ? '纯聊天模式，不向模型提供工具'
+                      : `${runtime.activeToolCount} 项能力 · ${enabledSkillCount} 项已启用技能`
+                    : undefined
+                }
               >
-                {isMaintenance ? '独立维护进程' : 'wish is all you need'}
+                {isMaintenance
+                  ? '独立维护进程'
+                  : agentMode === 'chat'
+                    ? '纯聊天 · 未启用工具'
+                    : agentMode === 'omp'
+                      ? '通用 OMP Agent'
+                      : 'wish is all you need'}
               </span>
             </div>
             <div className="flex-1" />
@@ -827,12 +847,14 @@ export function MossBotChat({
         ) : null}
 
         <div className="flex flex-col gap-2 rounded-xl bg-raised p-2">
-          <MossBotContextTray
-            refs={contextRefs}
-            onFocusRef={(ref) => onFocusContextRef?.(ref)}
-            onRemove={(id) => onRemoveContextRef?.(id)}
-            onClear={() => onClearContextRefs?.()}
-          />
+          {agentMode === 'chat' ? null : (
+            <MossBotContextTray
+              refs={contextRefs}
+              onFocusRef={(ref) => onFocusContextRef?.(ref)}
+              onRemove={(id) => onRemoveContextRef?.(id)}
+              onClear={() => onClearContextRefs?.()}
+            />
+          )}
           <Textarea
             ref={composerRef}
             aria-label="发给 Moss Bot 的消息"
@@ -850,107 +872,126 @@ export function MossBotChat({
                 ? '先完成上方的引擎与模型配置即可开始对话…'
                 : running
                   ? '回复中，可输入内容直接追加纠偏…'
-                  : isMaintenance
-                    ? '向独立维护进程发指令：整理记忆、审阅技能草稿、检查 GPU/模型或修改非敏感设置…'
-                    : '和 Moss Bot 聊聊想法，或让它整理画板、调用创作能力…'
+                  : agentMode === 'chat'
+                    ? '纯聊天模式：不访问项目或文件；可输入文字或附带参考图…'
+                    : isMaintenance
+                      ? '向独立维护进程发指令：整理记忆、审阅技能草稿、检查 GPU/模型或修改非敏感设置…'
+                      : '和 Moss Bot 聊聊想法，或让它整理画板、调用创作能力…'
             }
           />
-          <div className="flex items-center gap-1.5">
-            <IconButton label="添加参考图" className="size-7" disabled={!ready} onClick={() => void onPickAttachment()}>
-              <ImagePlus className="size-4" strokeWidth={1.6} />
-            </IconButton>
-            <Popover
-              align="start"
-              label="操作许可模式"
-              trigger={({ toggle, ...triggerProps }) => {
-                const current = PERMISSION_OPTIONS.find((item) => item.value === permissionMode) ?? PERMISSION_OPTIONS[3]!
-                return (
-                  <Button
-                    {...triggerProps}
-                    size="xs"
-                    tone="ghost"
-                    onClick={toggle}
-                    data-moss-bot-permission-picker
-                    title={`${current.label}：${current.hint}`}
-                  >
-                    <Shield className={cn('size-3.5', permissionMode !== 'auto' && 'text-accent')} strokeWidth={1.6} />
-                    <span>{current.shortLabel}</span>
-                    <ChevronDown className="size-3 text-ink-3" strokeWidth={1.6} />
-                  </Button>
-                )
-              }}
-            >
-              {(close) => (
-                <>
-                  {PERMISSION_OPTIONS.map((opt) => (
-                    <MenuItem
-                      key={opt.value}
-                      selected={permissionMode === opt.value}
-                      hint={opt.hint}
-                      onSelect={() => {
-                        close()
-                        void onSelectPermissionMode(opt.value)
-                      }}
+          <div data-moss-bot-composer-actions className="flex flex-wrap items-center gap-1.5">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+              <IconButton label="添加参考图" className="size-7 shrink-0" disabled={!ready} onClick={() => void onPickAttachment()}>
+                <ImagePlus className="size-4" strokeWidth={1.6} />
+              </IconButton>
+              {!isWorker && !isMaintenance ? (
+                <MossBotModePicker
+                  mode={agentMode}
+                  disabled={agentModeChanging || runtime.runningThreads > 0}
+                  side="top"
+                  onSelect={(mode) => void onSelectAgentMode(mode)}
+                />
+              ) : null}
+              <Popover
+                align="start"
+                side="top"
+                label="操作许可模式"
+                rootClassName="shrink-0"
+                trigger={({ toggle, ...triggerProps }) => {
+                  const current = PERMISSION_OPTIONS.find((item) => item.value === permissionMode) ?? PERMISSION_OPTIONS[3]!
+                  return (
+                    <Button
+                      {...triggerProps}
+                      size="xs"
+                      tone="ghost"
+                      className="shrink-0"
+                      onClick={toggle}
+                      data-moss-bot-permission-picker
+                      title={`${current.label}：${current.hint}`}
                     >
-                      {opt.label}
-                    </MenuItem>
-                  ))}
-                </>
+                      <Shield className={cn('size-3.5', permissionMode !== 'auto' && 'text-accent')} strokeWidth={1.6} />
+                      <span>{current.shortLabel}</span>
+                      <ChevronDown className="size-3 text-ink-3" strokeWidth={1.6} />
+                    </Button>
+                  )
+                }}
+              >
+                {(close) => (
+                  <>
+                    {PERMISSION_OPTIONS.map((opt) => (
+                      <MenuItem
+                        key={opt.value}
+                        selected={permissionMode === opt.value}
+                        hint={opt.hint}
+                        onSelect={() => {
+                          close()
+                          void onSelectPermissionMode(opt.value)
+                        }}
+                      >
+                        {opt.label}
+                      </MenuItem>
+                    ))}
+                  </>
+                )}
+              </Popover>
+              <Button
+                size="xs"
+                tone={selfEditEnabled ? 'secondary' : 'ghost'}
+                className="shrink-0"
+                aria-pressed={selfEditEnabled}
+                data-moss-bot-self-edit-toggle
+                title={
+                  selfEditEnabled
+                    ? '维护模式已开启（独立进程），点击退出'
+                    : permissionMode === 'readonly' || permissionMode === 'plan'
+                      ? '切换到「确认」或「自主」模式后可开启维护模式'
+                      : '启动独立的维护进程，专用于 Bot 自我迭代（改写/归并记忆、编辑与启用技能、清理模板）与系统维护'
+                }
+                disabled={!selfEditEnabled && (permissionMode === 'readonly' || permissionMode === 'plan')}
+                onClick={() => {
+                  if (selfEditEnabled) void onSetSelfEdit(false)
+                  else setConfirmSelfEdit(true)
+                }}
+              >
+                <PencilLine className={cn('size-3.5', selfEditEnabled && 'text-warn')} strokeWidth={1.6} />
+                <span>维护</span>
+              </Button>
+            </div>
+            <div className="ml-auto flex shrink-0 items-center gap-1.5">
+              {running ? (
+                <Button size="xs" tone="ghost" className="shrink-0" onClick={() => void onStop()} data-moss-bot-stop>
+                  <Square className="size-3.5" strokeWidth={1.6} />
+                  停止
+                </Button>
+              ) : null}
+              {!runtime.ompFound ? (
+                <Button
+                  size="sm"
+                  tone="primary"
+                  className="shrink-0"
+                  disabled={ompInstall?.phase === 'downloading' || ompInstall?.phase === 'verifying'}
+                  onClick={() => onInstallOmp?.()}
+                >
+                  准备环境
+                </Button>
+              ) : !runtime.providerId ? (
+                <Button size="sm" tone="primary" className="shrink-0" onClick={onOpenProviderDialog}>
+                  连接模型
+                </Button>
+              ) : (
+                <Button
+                  size="sm"
+                  tone="primary"
+                  className="shrink-0"
+                  disabled={!canSendComposer || submitting || pendingImports || Boolean(runtime.error)}
+                  onClick={() => void submit()}
+                  data-moss-bot-send
+                >
+                  <Send className="size-3.5" strokeWidth={1.6} />
+                  {running ? '追加纠偏' : '发送'}
+                </Button>
               )}
-            </Popover>
-            <Button
-              size="xs"
-              tone={selfEditEnabled ? 'secondary' : 'ghost'}
-              aria-pressed={selfEditEnabled}
-              data-moss-bot-self-edit-toggle
-              title={
-                selfEditEnabled
-                  ? '维护模式已开启（独立进程），点击退出'
-                  : permissionMode === 'readonly' || permissionMode === 'plan'
-                    ? '切换到「确认」或「自主」模式后可开启维护模式'
-                    : '启动独立的维护进程，专用于 Bot 自我迭代（改写/归并记忆、编辑与启用技能、清理模板）与系统维护'
-              }
-              disabled={!selfEditEnabled && (permissionMode === 'readonly' || permissionMode === 'plan')}
-              onClick={() => {
-                if (selfEditEnabled) void onSetSelfEdit(false)
-                else setConfirmSelfEdit(true)
-              }}
-            >
-              <PencilLine className={cn('size-3.5', selfEditEnabled && 'text-warn')} strokeWidth={1.6} />
-              <span>维护</span>
-            </Button>
-            <div className="flex-1" />
-            {running ? (
-              <Button size="xs" tone="ghost" onClick={() => void onStop()} data-moss-bot-stop>
-                <Square className="size-3.5" strokeWidth={1.6} />
-                停止
-              </Button>
-            ) : null}
-            {!runtime.ompFound ? (
-              <Button
-                size="sm"
-                tone="primary"
-                disabled={ompInstall?.phase === 'downloading' || ompInstall?.phase === 'verifying'}
-                onClick={() => onInstallOmp?.()}
-              >
-                准备环境
-              </Button>
-            ) : !runtime.providerId ? (
-              <Button size="sm" tone="primary" onClick={onOpenProviderDialog}>
-                连接模型
-              </Button>
-            ) : (
-              <Button
-                size="sm"
-                tone="primary"
-                disabled={!canSendComposer || submitting || pendingImports || Boolean(runtime.error)}
-                onClick={() => void submit()}
-                data-moss-bot-send
-              >
-                <Send className="size-3.5" strokeWidth={1.6} />
-                {running ? '追加纠偏' : '发送'}
-              </Button>
-            )}
+            </div>
           </div>
         </div>
       </div>

@@ -4,6 +4,8 @@ import { Events } from '@shared/channels'
 import type {
   MossBotEventEnvelope,
   MossBotEventPayload,
+  MossBotAgentMode,
+  MossBotConversationScope,
   MossBotMessage,
   MossBotPermissionMode,
   MossBotThinkingLevel,
@@ -39,6 +41,7 @@ export const MAINTENANCE_THREAD_ID = 'th_maintenance'
 const MAX_EVENT_LOG = 500
 const MAX_MESSAGES_PER_THREAD = 200
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+const VALID_AGENT_MODES = new Set<MossBotAgentMode>(['standard', 'chat', 'omp'])
 const VALID_PERMISSION_MODES = new Set<MossBotPermissionMode>(['readonly', 'plan', 'confirm', 'auto'])
 const VALID_THINKING_LEVELS = new Set<MossBotThinkingLevel>(['off', 'low', 'medium', 'high', 'xhigh', 'auto'])
 
@@ -52,6 +55,7 @@ const PERMISSION_PROMPT_HINTS: Record<MossBotPermissionMode, string> = {
 
 export interface PersistedMossBotState {
   schemaVersion: 1
+  agentMode: MossBotAgentMode
   permissionMode: MossBotPermissionMode
   thinkingLevel: MossBotThinkingLevel
   activeThreadId: string
@@ -60,6 +64,7 @@ export interface PersistedMossBotState {
 }
 
 export interface MossBotPromptContext {
+  agentMode?: MossBotAgentMode
   capabilityDirectory?: string
   skillDirectory?: string
   toolPackDirectory?: string
@@ -84,6 +89,25 @@ const eventLog: MossBotEventEnvelope[] = []
 let stateCache: PersistedMossBotState | null = null
 
 export function conciergePrompt(ctx: MossBotPromptContext = {}): string {
+  if (ctx.agentMode === 'chat') {
+    return [
+      '你是一个通用对话助手，请用自然、清晰、友好的中文回应用户。',
+      '当前是纯聊天模式：没有可调用工具，也不能访问项目、文件或执行命令。只依据本轮对话和用户明确附带的图片回答；不要声称已查看其他内容或完成任何操作。',
+      '可以帮助用户讨论创作想法、解释艺术与设计术语、比较方案和完善描述；如需实际操作，请说明需要切换到标准创作或通用 Agent 模式。',
+    ].join('\n\n')
+  }
+  if (ctx.agentMode === 'omp') {
+    return [
+      '你是运行在 OMP 上的通用 Agent，请用自然、简洁的中文回应用户。',
+      '根据任务需要使用当前已授权的 MossStudio 工具；严格遵守每项工具的权限、项目边界和审批要求，不要假设拥有未显示的插件或能力。',
+      '用户在询问创作时可以提供艺术、构图与平面设计方面的建议，但不要把所有问题都转成绘图任务。',
+      ctx.staticHead ? (ctx.toolPackDirectory ?? '') : (ctx.skillDirectory ?? ''),
+      ctx.staticHead ? '' : (ctx.capabilityDirectory ?? ''),
+      ctx.staticHead || ctx.omitMemoryDigest ? '' : formatMemoryDigest(ctx.projectId),
+    ]
+      .filter(Boolean)
+      .join('\n\n')
+  }
   const staticHead = Boolean(ctx.staticHead)
   const digest = staticHead || ctx.omitMemoryDigest ? '' : formatMemoryDigest(ctx.projectId)
   const modeHint = staticHead
@@ -163,6 +187,7 @@ export function makeInitialState(
   const now = new Date().toISOString()
   return {
     schemaVersion: 1,
+    agentMode: 'standard',
     permissionMode,
     thinkingLevel,
     activeThreadId: MAIN_THREAD_ID,
@@ -171,6 +196,7 @@ export function makeInitialState(
         id: MAIN_THREAD_ID,
         title: 'Moss Bot',
         role: 'concierge',
+        scope: { type: 'global' },
         status: 'idle',
         sessionId: randomUUID(),
         createdAt: now,
@@ -235,6 +261,10 @@ export function loadMossBotState(): PersistedMossBotState {
           typeof parsed.permissionMode === 'string' && VALID_PERMISSION_MODES.has(parsed.permissionMode as MossBotPermissionMode)
             ? (parsed.permissionMode as MossBotPermissionMode)
             : 'auto'
+        const agentMode =
+          typeof parsed.agentMode === 'string' && VALID_AGENT_MODES.has(parsed.agentMode as MossBotAgentMode)
+            ? (parsed.agentMode as MossBotAgentMode)
+            : 'standard'
         const thinkingLevel =
           typeof parsed.thinkingLevel === 'string' && VALID_THINKING_LEVELS.has(parsed.thinkingLevel as MossBotThinkingLevel)
             ? (parsed.thinkingLevel as MossBotThinkingLevel)
@@ -252,6 +282,7 @@ export function loadMossBotState(): PersistedMossBotState {
         if (!messages[MAIN_THREAD_ID]) messages[MAIN_THREAD_ID] = []
         stateCache = {
           schemaVersion: 1,
+          agentMode,
           permissionMode: mode,
           thinkingLevel,
           activeThreadId:
@@ -260,6 +291,15 @@ export function loadMossBotState(): PersistedMossBotState {
               : MAIN_THREAD_ID,
           threads: validThreads.map((t) => ({
             ...t,
+            ...(t.role === 'concierge'
+              ? {
+                  scope: isValidConversationScope(t.scope)
+                    ? t.scope
+                    : t.studioProjectId
+                      ? { type: 'project' as const, projectId: t.studioProjectId }
+                      : { type: 'global' as const },
+                }
+              : {}),
             status: t.status === 'running' ? 'idle' : t.status,
             sessionId: typeof t.sessionId === 'string' && UUID_RE.test(t.sessionId) ? t.sessionId : randomUUID(),
           })),
@@ -275,6 +315,25 @@ export function loadMossBotState(): PersistedMossBotState {
   }
   stateCache = makeInitialState()
   return stateCache
+}
+
+function isValidConversationScope(value: unknown): value is MossBotConversationScope {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const scope = value as Record<string, unknown>
+  return scope.type === 'global' || (scope.type === 'project' && typeof scope.projectId === 'string' && scope.projectId.length > 0)
+}
+
+export function getMossBotAgentMode(): MossBotAgentMode {
+  return loadMossBotState().agentMode
+}
+
+export function setMossBotAgentModeState(mode: MossBotAgentMode): MossBotAgentMode {
+  const state = loadMossBotState()
+  if (state.agentMode === mode) return mode
+  state.agentMode = mode
+  persistMossBotState()
+  pushMossBotEvent({ kind: 'agent-mode-updated', agentMode: mode })
+  return mode
 }
 
 export function getMossBotPermissionMode(): MossBotPermissionMode {
@@ -330,6 +389,7 @@ export function ensureProjectThread(projectId: string, threadId: string, ompSess
     title: title?.trim().slice(0, 80) || '项目对话',
     role: 'concierge',
     studioProjectId: projectId,
+    scope: { type: 'project', projectId },
     status: 'idle',
     sessionId: ompSessionId,
     createdAt: now,

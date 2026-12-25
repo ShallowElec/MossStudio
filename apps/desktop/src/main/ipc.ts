@@ -29,15 +29,18 @@ import { isNetworkPath, pathLinksToNetwork } from './lib/localPath'
 import { agentHub, attachCapabilityApproval, capabilityApprovalQueue, stopAgentHub } from './agentHub'
 import { assertExternalAgentsOn, externalAgentsOn } from './externalAgents'
 import {
+  activateMossBotConversation,
   addMossBotProjectBoard,
   compactMossBotThread,
   configureMossBotHost,
+  createMossBotConversation,
   foldMossBotProjectNow,
   getMossBotProject,
   getMossBotState,
   initMossBotProject,
   installManagedOmp,
   invalidateMossBotSessions,
+  listMossBotConversations,
   listMossBotEventsSince,
   mossBotBoards,
   mossBotBookmarks,
@@ -48,6 +51,8 @@ import {
   resetMossBotConversation,
   selectMossBotProjectBoard,
   sendMossBotMessage,
+  setMossBotAgentMode,
+  setMossBotConversationProvider,
   setMossBotMaintenanceMode,
   setMossBotPermissionMode,
   setMossBotProjectPacks,
@@ -489,6 +494,15 @@ export function registerIpc(): void {
 
   // 设置 › 功能 › Moss Bot gates every channel of the standalone Moss Bot mode and its scoped approvals.
   handleMossBot(Ipc.mossBotState, null, () => getMossBotState())
+  handleMossBot(Ipc.mossBotThreadsList, null, () => listMossBotConversations())
+  handleMossBot(Ipc.mossBotThreadCreate, schemas.mossBotThreadCreate, (input) =>
+    createMossBotConversation(input?.scope ?? { type: 'global' }),
+  )
+  handleMossBot(Ipc.mossBotThreadActivate, schemas.mossBotThreadActivate, ({ threadId }) => activateMossBotConversation(threadId))
+  handleMossBot(Ipc.mossBotThreadProviderSet, schemas.mossBotThreadProviderSet, ({ threadId, providerId }) =>
+    setMossBotConversationProvider(threadId, providerId),
+  )
+  handleMossBot(Ipc.mossBotAgentModeSet, schemas.mossBotAgentModeSet, ({ mode }) => setMossBotAgentMode(mode))
   handleMossBot(Ipc.mossBotOmpInstall, schemas.mossBotOmpInstall, () => installManagedOmp())
   handleMossBot(Ipc.mossBotSend, schemas.mossBotSend, (input) => sendMossBotMessage(input))
   handleMossBot(Ipc.mossBotStop, schemas.mossBotStop, ({ threadId }) => stopMossBotThread(threadId))

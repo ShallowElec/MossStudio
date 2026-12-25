@@ -11,6 +11,21 @@ const hash = (page: Page): Promise<string> => page.evaluate(() => window.locatio
 describe('first run', () => {
   const app = useApp()
 
+  it('lets people choose and persist the creator Agent mode during setup without replacing the Studio Assistant', async () => {
+    const page = await app.open({ scenario: 'firstRun', route: '/setup' })
+    const choice = page.locator('[data-setup-agent-mode]')
+    await expect.poll(() => choice.isVisible()).toBe(true)
+    const picker = choice.locator('[data-agent-mode-picker]')
+    await expect.poll(() => picker.isEnabled()).toBe(true)
+    await expect.poll(() => picker.textContent()).toContain('创作')
+
+    await picker.click()
+    await page.getByRole('menuitem', { name: /纯聊天/ }).click()
+    await expect.poll(() => page.evaluate(() => window.__mock.state.mossBot.agentMode)).toBe('chat')
+    await expect.poll(() => picker.textContent()).toContain('纯聊')
+    await expect.poll(() => choice.textContent()).toContain('原有的「独立助手」保持不变')
+  })
+
   it('one decision to start, one progress with the time left, the board usable meanwhile, then done on its own', async () => {
     const page = await app.open({ scenario: 'firstRun', route: '/studio', theme: 'light' })
     // Nothing works until the computer is prepared, so the app starts here.

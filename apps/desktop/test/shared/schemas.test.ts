@@ -1268,6 +1268,19 @@ const cases = {
     },
   },
 
+  mossBotThreadActivate: {
+    valid: { threadId: 'th_main' },
+    rejects: { empty: { threadId: '' }, extra: { threadId: 'th_main', force: true } },
+  },
+  mossBotThreadCreate: {
+    valid: { scope: { type: 'project', projectId: 'scope-project' } },
+    rejects: { folder: { scope: { type: 'folder', path: 'C:\\Images' } }, extra: { unexpected: true } },
+  },
+  mossBotThreadProviderSet: {
+    valid: { threadId: 'th_main', providerId: null },
+    rejects: { empty: { threadId: '', providerId: null }, extra: { threadId: 'th_main', providerId: null, force: true } },
+  },
+
   feedbackSubmitManual: {
     valid: {
       eventId: '01990000-0000-4000-8000-000000000002',
@@ -1552,6 +1565,12 @@ const cases = {
     rejects: { unknown: { mode: 'yolo' }, extra: { mode: 'auto', bypassFloor: true } },
   },
 
+  mossBotAgentModeSet: {
+    valid: { mode: 'standard' },
+    accepts: { chat: { mode: 'chat' }, omp: { mode: 'omp' } },
+    rejects: { unknown: { mode: 'assistant' }, extra: { mode: 'chat', force: true } },
+  },
+
   mossBotThinkingSet: {
     valid: { level: 'medium' },
     accepts: { off: { level: 'off' }, low: { level: 'low' }, high: { level: 'high' }, xhigh: { level: 'xhigh' }, auto: { level: 'auto' } },
@@ -1759,6 +1778,9 @@ const STRICT = new Set<keyof Schemas>([
   'feedbackReportAgentProblem',
 
   'mossBotSend',
+  'mossBotThreadCreate',
+  'mossBotThreadActivate',
+  'mossBotThreadProviderSet',
   'mossBotStop',
   'mossBotBoardCreate',
   'mossBotBoardId',
@@ -1775,6 +1797,7 @@ const STRICT = new Set<keyof Schemas>([
   'mossBotSkillToggle',
   'mossBotSkillDelete',
   'mossBotPermissionSet',
+  'mossBotAgentModeSet',
   'mossBotThinkingSet',
   'mossBotStatsGet',
   'mossBotCompact',

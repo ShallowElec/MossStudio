@@ -1,7 +1,7 @@
 ---
 status: proposed
 date: 2026-11-21
-amended-by: ADR-0018
+amended-by: ADR-0018, ADR-0020
 ---
 
 # ADR-0016: External Agents use MossStudio over MCP through a capability registry

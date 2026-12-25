@@ -13,7 +13,7 @@ const GiB = 1024 ** 3
 describe('project home', () => {
   const app = useApp()
 
-  it('shows real recent projects, opens a reference window, and resumes a selected project', async () => {
+  it('shows the direct creation composer, configuration paths, and recent projects', async () => {
     const page = await app.open({
       scenario: 'ready',
       route: '/home',
@@ -32,14 +32,40 @@ describe('project home', () => {
           updatedAt: '2026-12-25T10:00:00.000Z',
         },
       ]
+      window.__mock.state.aiProviders = []
     })
     await app.start()
 
+    await expect.poll(() => page.getByRole('heading', { name: '和 MOSS 一起创造' }).isVisible()).toBe(true)
+    await expect.poll(() => page.getByText('从生成声音和图像，到视频理解与实时对话，用 MOSS API 实现你的创意。').isVisible()).toBe(true)
+    await expect.poll(() => page.getByRole('textbox', { name: '给 Moss Bot 的消息' }).isVisible()).toBe(true)
+    await expect.poll(() => page.getByRole('button', { name: '打开对话「Moss Bot」' }).isVisible()).toBe(true)
     await expect.poll(() => page.getByRole('button', { name: '打开「海边的灯塔」' }).isVisible()).toBe(true)
-    await expect.poll(() => page.getByText('MOSS Image').isVisible()).toBe(true)
-    await expect.poll(() => page.getByRole('button', { name: '打开全局 Moss Bot' }).isVisible()).toBe(true)
+    await expect.poll(() => page.getByRole('button', { name: '配置全局 API' }).isVisible()).toBe(true)
+    await expect.poll(() => page.getByRole('button', { name: '前往 MOSI 平台' }).isVisible()).toBe(true)
+    await expect.poll(() => page.getByRole('button', { name: '开始共创' }).isDisabled()).toBe(true)
+    await expect.poll(() => page.getByText('MOSS Image').count()).toBe(0)
+    await expect.poll(() => page.locator('[data-home-entry]').count()).toBe(4)
+    const historyToggle = page.getByRole('button', { name: '历史会话' })
+    await expect.poll(() => historyToggle.isVisible()).toBe(true)
+    const contentBefore = await page.locator('[data-home-content]').boundingBox()
+    await historyToggle.click()
+    await expect.poll(() => page.getByRole('complementary', { name: '对话历史' }).isVisible()).toBe(true)
+    const historyBounds = await page.getByRole('complementary', { name: '对话历史' }).boundingBox()
+    const contentAfter = await page.locator('[data-home-content]').boundingBox()
+    expect(historyBounds).not.toBeNull()
+    expect(historyBounds!.width).toBeGreaterThanOrEqual(300)
+    expect(contentBefore).not.toBeNull()
+    expect(contentAfter?.x).toBe(contentBefore!.x)
+    expect(contentAfter?.width).toBe(contentBefore!.width)
+    await page.getByRole('button', { name: '关闭历史会话' }).click()
+    await expect.poll(() => page.getByRole('complementary', { name: '对话历史' }).count()).toBe(0)
+    const prompt = page.getByRole('textbox', { name: '给 Moss Bot 的消息' })
+    await page.locator('[data-home-prompt-suggestion="构思电影海报"]').click()
+    expect(await prompt.inputValue()).toBe('帮我构思一张电影感海报，先说明主体、构图和色彩方向。')
+    await prompt.fill('')
 
-    await page.getByRole('button', { name: '看一条创作参考' }).click()
+    await page.getByRole('button', { name: '创作参考' }).click()
     const reference = page.getByRole('dialog', { name: '创作参考小窗' })
     await expect.poll(() => reference.getByText('视觉重心').isVisible()).toBe(true)
     await reference.getByRole('button', { name: '关闭参考小窗' }).click()
@@ -49,6 +75,127 @@ describe('project home', () => {
     await expect.poll(() => hash(page)).toBe('#/studio')
     await expect
       .poll(() => app.calls<{ id: string }>('projects:get').then((calls) => calls.some((call) => call.id === 'home-demo')))
+      .toBe(true)
+  })
+
+  it('creates a conversation, highlights it, and activates the selected history entry', async () => {
+    const page = await app.open({
+      scenario: 'ready',
+      route: '/home',
+      settings: { onboardingState: 'active', mossBotEnabled: true },
+      defer: true,
+    })
+    await app.start()
+
+    await page.getByRole('button', { name: '新对话' }).click()
+    const created = page.locator('[data-home-conversation^="th_home_"]')
+    await expect.poll(() => created.count()).toBe(1)
+    await expect.poll(() => created.getAttribute('aria-pressed')).toBe('true')
+
+    await page.getByRole('button', { name: '打开对话「Moss Bot」' }).click()
+    await expect.poll(() => hash(page)).toBe('#/home')
+    await expect
+      .poll(() =>
+        app.calls<{ threadId: string }>('moss-bot:thread-activate').then((calls) => calls.some((call) => call.threadId === 'th_main')),
+      )
+      .toBe(true)
+  })
+
+  it('switches scope by creating a separate conversation for each scope', async () => {
+    const page = await app.open({
+      scenario: 'ready',
+      route: '/home',
+      settings: { onboardingState: 'active', mossBotEnabled: true },
+      defer: true,
+    })
+    await page.evaluate(() => {
+      window.__mock.state.projects = [
+        {
+          schemaVersion: 3,
+          id: 'scope-demo',
+          name: '范围项目',
+          canvases: [],
+          createdAt: '2026-12-20T10:00:00.000Z',
+          updatedAt: '2026-12-25T10:00:00.000Z',
+        },
+      ]
+      window.__mock.state.aiProviders = [
+        {
+          id: 'scope-provider',
+          name: 'Scope provider',
+          kind: 'openai',
+          baseUrl: 'https://api.openai.com/v1',
+          model: 'gpt-4.1-mini',
+          temperature: 0.7,
+          hasKey: true,
+        },
+      ]
+    })
+    await app.start()
+
+    const scope = page.getByRole('combobox', { name: '对话范围' })
+    await scope.selectOption('project:scope-demo')
+    await expect.poll(() => page.locator('[data-home-conversation="th_home_2"]').getAttribute('aria-pressed')).toBe('true')
+    await expect
+      .poll(() => page.evaluate(() => window.__mock.state.mossBot.threads.find((thread) => thread.id === 'th_home_2')?.scope))
+      .toEqual({ type: 'project', projectId: 'scope-demo' })
+    await page.getByRole('combobox', { name: '当前对话模型' }).selectOption('scope-provider')
+    await expect
+      .poll(() => page.evaluate(() => window.__mock.state.mossBot.threads.find((thread) => thread.id === 'th_home_2')?.providerId))
+      .toBe('scope-provider')
+
+    await scope.selectOption('global')
+    await expect.poll(() => page.locator('[data-home-conversation="th_home_3"]').getAttribute('aria-pressed')).toBe('true')
+    const scopes = await page.evaluate(() =>
+      window.__mock.state.mossBot.threads.filter((thread) => thread.role === 'concierge').map((thread) => thread.scope?.type ?? 'global'),
+    )
+    expect(scopes).toEqual(['global', 'project', 'global'])
+  })
+
+  it('sends a home prompt through Moss Bot when a provider is configured', async () => {
+    const page = await app.open({
+      scenario: 'ready',
+      route: '/home',
+      theme: 'dark',
+      settings: { onboardingState: 'active', mossBotEnabled: true },
+      defer: true,
+    })
+    await page.evaluate(() => {
+      window.__mock.state.aiProviders = [
+        {
+          id: 'home-provider',
+          name: 'Home provider',
+          kind: 'openai',
+          baseUrl: 'https://api.openai.com/v1',
+          model: 'gpt-4.1-mini',
+          temperature: 0.7,
+          hasKey: true,
+        },
+      ]
+      window.__mock.state.pickedImages = ['/fixture/reference.png']
+    })
+    await app.start()
+
+    await page.getByRole('button', { name: '新对话' }).click()
+    await expect.poll(() => page.locator('[data-home-conversation^="th_home_"]').getAttribute('aria-pressed')).toBe('true')
+    await page.getByRole('button', { name: '添加参考图' }).click()
+    await expect.poll(() => page.getByAltText('reference.png').isVisible()).toBe(true)
+    await page.getByRole('textbox', { name: '给 Moss Bot 的消息' }).fill('帮我构思一张海边灯塔海报')
+    await page.getByRole('button', { name: '开始共创' }).click()
+    await expect.poll(() => hash(page)).toBe('#/moss-bot?threadId=th_home_2')
+    await expect
+      .poll(() =>
+        app
+          .calls<{ threadId: string; message: string; attachments?: string[] }>('moss-bot:send')
+          .then((calls) =>
+            calls.some(
+              (call) =>
+                call.threadId === 'th_home_2' &&
+                call.message === '帮我构思一张海边灯塔海报' &&
+                call.attachments?.includes('/fixture/reference.png'),
+            ),
+          ),
+      )
       .toBe(true)
   })
 })

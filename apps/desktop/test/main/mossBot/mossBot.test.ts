@@ -36,6 +36,7 @@ import {
   createTurnReadDedup,
   parseSshConnectionInput,
   readSafeMaintenanceSettings,
+  scopeAllowsAction,
 } from '@main/mossBot/capabilityBridge'
 import {
   buildSkillDirectoryPrompt,
@@ -79,6 +80,11 @@ import {
   createTextDeltaFilter,
   createTurnTimeoutController,
   formatTurnTimeoutMessage,
+  activateMossBotConversation,
+  createMossBotConversation,
+  listMossBotConversations,
+  setMossBotConversationProvider,
+  sendMossBotMessage,
 } from '@main/mossBot/service'
 import { isSafeRelativeRemotePath, planRemoteBundleSource, resolveRemoteBundleTier } from '@main/services/remoteModels'
 import { describeRemoteBundleError } from '@main/services/supervisor'
@@ -88,6 +94,8 @@ import {
   getMossBotSelfEditGeneration,
   listMossBotEventsSince,
   loadMossBotState,
+  flushMossBotPersistence,
+  setMossBotAgentModeState,
   setMossBotSelfEditState,
 } from '@main/mossBot/stateStore'
 import {
@@ -215,6 +223,93 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
   useTempDataRoot()
   beforeEach(async () => {
     vi.spyOn((await import('electron')).safeStorage, 'getSelectedStorageBackend').mockReturnValue('gnome_libsecret')
+  })
+
+  it('creates, lists, and activates only concierge conversations', () => {
+    updateSettings({ mossBotEnabled: true })
+    const initial = listMossBotConversations()
+    expect(initial.threads.map((thread) => thread.id)).toEqual(['th_main'])
+    loadMossBotState().threads.push({
+      ...initial.threads[0]!,
+      id: 'th_worker',
+      title: '内部任务',
+      role: 'worker',
+    })
+    expect(listMossBotConversations().threads.map((thread) => thread.id)).toEqual(['th_main'])
+
+    const created = createMossBotConversation()
+    expect(created.role).toBe('concierge')
+    expect(created.title).toBe('新对话')
+    expect(listMossBotConversations().activeThreadId).toBe(created.id)
+    expect(listMossBotConversations().threads.map((thread) => thread.id)).toEqual(['th_main', created.id])
+
+    expect(activateMossBotConversation('th_main').id).toBe('th_main')
+    expect(listMossBotConversations().activeThreadId).toBe('th_main')
+    expect(() => activateMossBotConversation('th_maintenance')).toThrow(/找不到这个对话/)
+  })
+
+  it('persists conversation scopes and keeps project tool access bound to one project', async () => {
+    updateSettings({ mossBotEnabled: true })
+    const project = saveProject({ name: 'Scoped project', canvases: [] })
+    const projectThread = createMossBotConversation({ type: 'project', projectId: project.id })
+    expect(projectThread.scope).toEqual({ type: 'project', projectId: project.id })
+    expect(projectThread.studioProjectId).toBe(project.id)
+    const projectProvider = saveProvider({
+      name: 'Project model',
+      kind: 'openai',
+      baseUrl: 'https://api.example.com/v1',
+      model: 'gpt-4o',
+      apiKey: 'project-key',
+    })
+    expect(setMossBotConversationProvider(projectThread.id, projectProvider.id).providerId).toBe(projectProvider.id)
+    await flushMossBotPersistence()
+    const persisted = JSON.parse(readFileSync(paths.mossBotState(), 'utf8')) as {
+      threads: Array<{ id: string; scope?: unknown; providerId?: string }>
+    }
+    expect(persisted.threads.find((thread) => thread.id === projectThread.id)).toMatchObject({
+      scope: { type: 'project', projectId: project.id },
+      providerId: projectProvider.id,
+    })
+
+    expect(scopeAllowsAction({ type: 'global' }, { id: 'studio.projects.get', scope: 'project' }, { id: 'other' }).allowed).toBe(false)
+    expect(
+      scopeAllowsAction({ type: 'project', projectId: project.id }, { id: 'studio.projects.get', scope: 'project' }, { id: 'other' }),
+    ).toEqual({ allowed: true, args: { id: project.id } })
+    expect(
+      scopeAllowsAction({ type: 'project', projectId: project.id }, { id: 'studio.projects.list', scope: 'application' }, {}),
+    ).toMatchObject({ allowed: false })
+    expect(
+      scopeAllowsAction({ type: 'project', projectId: project.id }, { id: 'studio.cards.read', scope: 'project' }, { projectId: 'other' }),
+    ).toMatchObject({ allowed: false })
+  })
+
+  it('persists Agent mode and emits its update event', () => {
+    const beforeSeq = listMossBotEventsSince(0).seq
+    expect(loadMossBotState().agentMode).toBe('standard')
+    expect(setMossBotAgentModeState('chat')).toBe('chat')
+    expect(loadMossBotState().agentMode).toBe('chat')
+    expect(listMossBotEventsSince(beforeSeq).events.at(-1)?.payload).toEqual({ kind: 'agent-mode-updated', agentMode: 'chat' })
+  })
+
+  it('rejects project context references in Pure Chat before launching the engine', async () => {
+    updateSettings({ mossBotEnabled: true })
+    setMossBotAgentModeState('chat')
+    await expect(
+      sendMossBotMessage({
+        threadId: 'th_main',
+        message: 'Summarize this canvas',
+        contextRefs: [
+          {
+            id: 'ref-canvas',
+            kind: 'canvas',
+            targetId: 'canvas-1',
+            title: 'Canvas',
+            preview: '',
+            payload: '{}',
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: 'E_MOSS_BOT_MODE' })
   })
 
   it('manages boards, expandable sticky notes, links, and quarantines corrupted board JSON', async () => {
@@ -359,6 +454,20 @@ describe('Moss Bot sticky-note boards, memory and capability bridge', () => {
     expect(built.capabilityDirectory).toContain('当前关闭')
     // External Agents still cannot see image.edit while externalAgentsEnabled is off.
     expect(dispatcher.list({ profile: 'atomic', source: 'external-agent' }).actions.some((a) => a.id === 'image.edit.run')).toBe(false)
+
+    const pureChat = buildMossBotTools({
+      dispatcher,
+      threadId: 'th_main',
+      role: 'concierge',
+      agentMode: 'chat',
+      runInRenderer,
+      onBoardChanged: vi.fn(),
+      onMemoryChanged: vi.fn(),
+    })
+    expect(pureChat.tools).toEqual([])
+    expect(pureChat.capabilityCount).toBe(0)
+    expect(pureChat.capabilityDirectory).toBe('')
+    expect(pureChat.skillDirectory).toBe('')
 
     // Enabling remoteHostsEnabled + workerHostsEnabled exposes remote.hosts tools & updates capability directory.
     updateSettings({ remoteHostsEnabled: true, workerHostsEnabled: true, gbcEnabled: true, trainingEnabled: true })

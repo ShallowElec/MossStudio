@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { NavigateFunction } from 'react-router-dom'
+import { useLocation, type NavigateFunction } from 'react-router-dom'
 import { Events, Ipc } from '@shared/channels'
 import type { AiProviderInfo } from '@shared/ai'
 import type {
+  MossBotAgentMode,
   MossBotAttachment,
   MossBotBookmarkBuiltinId,
   MossBotBookmarkItem,
@@ -163,10 +164,13 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
     project,
   } = options
   const toast = useToast()
+  const location = useLocation()
   const { providers } = useProviders()
+  const requestedThreadId = useMemo(() => new URLSearchParams(location.search).get('threadId'), [location.search])
 
   const [state, setState] = useState<MossBotState | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
+  const [agentModeChanging, setAgentModeChanging] = useState(false)
   const [activeThreadId, setActiveThreadId] = useState('th_main')
   const [selectedCardId, setSelectedCardId] = useState<string | null>(null)
   const [linkingFromId, setLinkingFromId] = useState<string | null>(null)
@@ -177,6 +181,7 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
   const [providerDialogOpen, setProviderDialogOpen] = useState(false)
   const [newProjectModalOpen, setNewProjectModalOpen] = useState(false)
   const lastProjectThreadIdRef = useRef<string | null>(null)
+  const activatedQueryThreadRef = useRef<string | null>(null)
   const [approvals, setApprovals] = useState<PendingApproval[]>([])
   const [ompInstall, setOmpInstall] = useState<MossBotOmpInstallState | null>(null)
   const autoInstallAttemptedRef = useRef(false)
@@ -326,6 +331,30 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
     }
     void reloadState()
   }, [enabled, reloadState])
+
+  useEffect(() => {
+    if (location.pathname !== '/moss-bot' || !requestedThreadId) {
+      activatedQueryThreadRef.current = null
+      return
+    }
+    if (!enabled || !shown || !state || activatedQueryThreadRef.current === requestedThreadId) return
+
+    const thread = state.threads.find((item) => item.id === requestedThreadId && item.role === 'concierge')
+    activatedQueryThreadRef.current = requestedThreadId
+    if (!thread) {
+      toast.push('找不到这个对话', 'error')
+      return
+    }
+
+    setActiveThreadId(thread.id)
+    void call<MossBotThread>(Ipc.mossBotThreadActivate, { threadId: thread.id })
+      .then((activeThread) => setActiveThreadId(activeThread.id))
+      .catch((error: unknown) => {
+        activatedQueryThreadRef.current = null
+        setActiveThreadId(state.activeThreadId)
+        toast.push(error instanceof Error ? error.message : String(error), 'error')
+      })
+  }, [enabled, location.pathname, requestedThreadId, shown, state, toast])
 
   // Clear stale linking mode when leaving Bot mode.
   useEffect(() => {
@@ -588,6 +617,23 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
       toast.push(error instanceof Error ? error.message : String(error), 'error')
     }
   }, [toast])
+
+  const handleSelectAgentMode = useCallback(
+    async (mode: MossBotAgentMode) => {
+      if (!state || mode === state.agentMode || agentModeChanging) return
+      setAgentModeChanging(true)
+      try {
+        await call(Ipc.mossBotAgentModeSet, { mode })
+        setState((current) => (current ? { ...current, agentMode: mode } : current))
+        if (mode === 'chat') setContextRefsByThread({})
+      } catch (error) {
+        toast.push(error instanceof Error ? error.message : String(error), 'error')
+      } finally {
+        setAgentModeChanging(false)
+      }
+    },
+    [agentModeChanging, state, toast],
+  )
 
   const handlePickChatImage = useCallback(async () => {
     const tid = activeThreadId
@@ -1278,6 +1324,8 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
   ) : (
     <MossBotChat
       runtime={state.runtime}
+      agentMode={state.agentMode}
+      agentModeChanging={agentModeChanging}
       permissionMode={state.permissionMode}
       thinkingLevel={state.thinkingLevel ?? 'off'}
       stats={activeStats}
@@ -1318,6 +1366,7 @@ export function useMossBotWorkspace(options: UseMossBotWorkspaceOptions): MossBo
         await saveSettings({ mossBotProviderId: providerId })
         await reloadState()
       }}
+      onSelectAgentMode={handleSelectAgentMode}
       onSelectPermissionMode={async (mode: MossBotPermissionMode) => {
         try {
           await call(Ipc.mossBotPermissionSet, { mode })
