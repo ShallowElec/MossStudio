@@ -10,6 +10,49 @@ import { useApp } from '../support/app'
 const hash = (page: Page): Promise<string> => page.evaluate(() => window.location.hash)
 const GiB = 1024 ** 3
 
+describe('project home', () => {
+  const app = useApp()
+
+  it('shows real recent projects, opens a reference window, and resumes a selected project', async () => {
+    const page = await app.open({
+      scenario: 'ready',
+      route: '/home',
+      theme: 'dark',
+      settings: { onboardingState: 'active', mossBotEnabled: true },
+      defer: true,
+    })
+    await page.evaluate(() => {
+      window.__mock.state.projects = [
+        {
+          schemaVersion: 3,
+          id: 'home-demo',
+          name: '海边的灯塔',
+          canvases: [],
+          createdAt: '2026-12-20T10:00:00.000Z',
+          updatedAt: '2026-12-25T10:00:00.000Z',
+        },
+      ]
+    })
+    await app.start()
+
+    await expect.poll(() => page.getByRole('button', { name: '打开「海边的灯塔」' }).isVisible()).toBe(true)
+    await expect.poll(() => page.getByText('MOSS Image').isVisible()).toBe(true)
+    await expect.poll(() => page.getByRole('button', { name: '打开全局 Moss Bot' }).isVisible()).toBe(true)
+
+    await page.getByRole('button', { name: '看一条创作参考' }).click()
+    const reference = page.getByRole('dialog', { name: '创作参考小窗' })
+    await expect.poll(() => reference.getByText('视觉重心').isVisible()).toBe(true)
+    await reference.getByRole('button', { name: '关闭参考小窗' }).click()
+    await expect.poll(() => reference.count()).toBe(0)
+
+    await page.getByRole('button', { name: '打开「海边的灯塔」' }).click()
+    await expect.poll(() => hash(page)).toBe('#/studio')
+    await expect
+      .poll(() => app.calls<{ id: string }>('projects:get').then((calls) => calls.some((call) => call.id === 'home-demo')))
+      .toBe(true)
+  })
+})
+
 describe('activity panel', () => {
   const app = useApp()
   const panel = (page: Page) => page.getByRole('complementary', { name: '活动' })

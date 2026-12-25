@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import type { GalleryItem, GpuInventorySnapshot, ManagedHost, ProjectCanvas, ProjectLayer } from '@shared/types'
 import { normalizeCanvasAdapters } from '@shared/adapters'
 import { cliGpuUuids, generationGpus } from '@shared/bundleFit'
@@ -194,6 +194,13 @@ const PREPARING_BLOCKERS = new Set<Blocker['id']>(['model-none', 'model-incomple
 export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JSX.Element {
   const toast = useToast()
   const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
+  const requestedProjectId = searchParams.get('project')
+  const requestedNewProject = searchParams.get('new') === '1'
+  const projectLaunchKey = requestedProjectId ? `project:${requestedProjectId}` : requestedNewProject ? 'new' : null
+  const projectLaunchKeyRef = useRef(projectLaunchKey)
+  projectLaunchKeyRef.current = projectLaunchKey
+  const handledProjectLaunch = useRef<string | null>(null)
   const openActivity = useShell((state) => state.openActivity)
   const jobs = useApp((state) => state.jobs)
   const catalog = useApp((state) => state.catalog)
@@ -217,6 +224,21 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
   const stickyBoundsRef = useRef<readonly Rect[]>([])
   const getStickyBounds = useCallback((): readonly Rect[] => stickyBoundsRef.current, [])
   const project = useStudioProject({ jobs, onError: notifyError, active: shown, getExtraOccupied: getStickyBounds })
+  const { loaded: projectLoaded, newProject, openProject: openProjectById } = project
+  useEffect(() => {
+    if (!shown || !projectLoaded || !projectLaunchKey || handledProjectLaunch.current === projectLaunchKey) return
+    handledProjectLaunch.current = projectLaunchKey
+    const open = requestedProjectId ? openProjectById(requestedProjectId) : newProject()
+    void open
+      .then(() => {
+        if (projectLaunchKeyRef.current === projectLaunchKey) void navigate('/studio', { replace: true })
+      })
+      .catch((error: unknown) => {
+        if (projectLaunchKeyRef.current !== projectLaunchKey) return
+        notifyError(error instanceof Error ? error.message : '无法打开项目')
+        void navigate('/studio', { replace: true })
+      })
+  }, [navigate, newProject, notifyError, openProjectById, projectLaunchKey, projectLoaded, requestedProjectId, shown])
   const [edit, setEdit] = useState<{ path: string; session: number } | null>(null)
   const openEdit = useCallback((path: string) => setEdit({ path, session: project.sessionKey }), [project.sessionKey])
   useEffect(() => {

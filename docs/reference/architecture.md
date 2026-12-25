@@ -1,7 +1,7 @@
 ---
-status: current
+status: partly stale
 last-verified: 2026-11-08 (fec4fe3)
-code: apps/desktop/src/main/index.ts, apps/desktop/src/main/services/languageModels.ts, apps/desktop/src/main/windows.ts, apps/desktop/src/main/ipc.ts, apps/desktop/src/main/lib/paths.ts, apps/desktop/src/main/install/, apps/desktop/src/main/update/, apps/desktop/src/preload/index.ts, apps/desktop/src/renderer/src/App.tsx, apps/desktop/src/renderer/src/components/shell/routes.ts, apps/desktop/src/renderer/src/pages/settings/sections.ts, apps/desktop/src/renderer/src/pages/settings/LanguageModelsSection.tsx, apps/desktop/src/renderer/src/components/common/ProviderDialog.tsx, apps/desktop/src/shared/channels.ts, apps/desktop/src/shared/agent/, apps/desktop/src/backend/index.ts, apps/desktop/src/main/services/backend.ts, apps/desktop/src/main/services/gbc.ts, apps/desktop/src/shared/gbc.ts, apps/desktop/src/shared/capabilities/, apps/desktop/src/main/capabilities/, apps/desktop/src/main/mcp/, apps/desktop/src/main/agentHub/, apps/desktop/src/main/services/loraProfiles.ts, apps/desktop/src/main/services/workerHostManager.ts, apps/desktop/src/main/services/remoteWorker.ts, apps/desktop/src/renderer/src/pages/studio/remoteWorkerLoras.ts, apps/desktop/src/renderer/src/lib/capabilities/, tools/mcp/mossstudio-mcp-stdio.mjs
+code: apps/desktop/src/main/index.ts, apps/desktop/src/main/services/languageModels.ts, apps/desktop/src/main/windows.ts, apps/desktop/src/main/ipc.ts, apps/desktop/src/main/lib/paths.ts, apps/desktop/src/main/install/, apps/desktop/src/main/update/, apps/desktop/src/preload/index.ts, apps/desktop/src/renderer/src/App.tsx, apps/desktop/src/renderer/src/components/shell/routes.ts, apps/desktop/src/renderer/src/pages/home/, apps/desktop/src/renderer/src/pages/setup/SetupPage.tsx, apps/desktop/src/renderer/src/pages/studio/StudioPage.tsx, apps/desktop/src/renderer/src/pages/settings/sections.ts, apps/desktop/src/renderer/src/pages/settings/LanguageModelsSection.tsx, apps/desktop/src/renderer/src/components/common/ProviderDialog.tsx, apps/desktop/src/shared/channels.ts, apps/desktop/src/shared/agent/, apps/desktop/src/backend/index.ts, apps/desktop/src/main/services/backend.ts, apps/desktop/src/main/services/gbc.ts, apps/desktop/src/shared/gbc.ts, apps/desktop/src/shared/capabilities/, apps/desktop/src/main/capabilities/, apps/desktop/src/main/mcp/, apps/desktop/src/main/agentHub/, apps/desktop/src/main/services/loraProfiles.ts, apps/desktop/src/main/services/workerHostManager.ts, apps/desktop/src/main/services/remoteWorker.ts, apps/desktop/src/renderer/src/pages/studio/remoteWorkerLoras.ts, apps/desktop/src/renderer/src/lib/capabilities/, tools/mcp/mossstudio-mcp-stdio.mjs
 ---
 
 # Architecture
@@ -9,6 +9,8 @@ code: apps/desktop/src/main/index.ts, apps/desktop/src/main/services/languageMod
 MossStudio is an Electron app: a main process that owns engines, models, jobs and files; a sandboxed React renderer in one window; and a small utility process that serves HTTP and WebSocket for the Studio's generation requests and the LAN web page. This is the contributor's map: where each piece lives and how the pieces talk. Details live in the docs it links.
 
 Paths in this doc are relative to `apps/desktop/src/` unless they start with `apps/` or `docs/`. The repository layout and the commands are in [CONTRIBUTING.md](/CONTRIBUTING.md).
+
+The route entries reflect the Home prototype. The remaining process and service inventory has not been reverified.
 
 ## Processes
 
@@ -28,9 +30,9 @@ The build (`apps/desktop/electron.vite.config.ts`) has two main entries, `index`
 
 | Kind | Route | Size | Title |
 | --- | --- | --- | --- |
-| `studio` | `/studio` | 1600 × 1000, minimum 1024 × 640 | MossStudio |
+| `studio` | `/home` | 1600 × 1000, minimum 1024 × 640 | MossStudio |
 
-The studio window opens at start. The separate trainer window is retired ([ADR-0015](/docs/decisions/0015-training-in-the-main-window.md)); `window:open` with `kind: 'trainer'` opens `/training` in the studio window. On Linux the window is frameless and the renderer draws the title bar (`components/shell/Titlebar.tsx`, `window:control`, `event:window-state`); Windows uses a hidden title bar with an overlay, macOS `hiddenInset`. 界面大小 (`Settings.uiScale`, `shared/uiScale.ts`) is the window's zoom factor: 自动 grows it with the window from 1600 × 1000 up to 150 %, a fixed size keeps it, and neither lets the page fall below its 1024 × 640 layout. `main/windows.ts` applies it on every resize and when the setting changes, and moves the native title bar parts (Windows overlay height, macOS traffic lights) to the zoomed 40 px bar. Two more windows exist outside the app proper: the setup and uninstall windows (`createInstallWindow` in `main/install/app.ts`) load the same renderer at `/install` and `/uninstall`, which `App.tsx` renders standalone without settings, models or jobs.
+The studio window opens at `/home` at start. The separate trainer window is retired ([ADR-0015](/docs/decisions/0015-training-in-the-main-window.md)); `window:open` with `kind: 'trainer'` opens `/training` in the studio window. On Linux the window is frameless and the renderer draws the title bar (`components/shell/Titlebar.tsx`, `window:control`, `event:window-state`); Windows uses a hidden title bar with an overlay, macOS `hiddenInset`. 界面大小 (`Settings.uiScale`, `shared/uiScale.ts`) is the window's zoom factor: 自动 grows it with the window from 1600 × 1000 up to 150 %, a fixed size keeps it, and neither lets the page fall below its 1024 × 640 layout. `main/windows.ts` applies it on every resize and when the setting changes, and moves the native title bar parts (Windows overlay height, macOS traffic lights) to the zoomed 40 px bar. Two more windows exist outside the app proper: the setup and uninstall windows (`createInstallWindow` in `main/install/app.ts`) load the same renderer at `/install` and `/uninstall`, which `App.tsx` renders standalone without settings, models or jobs.
 
 How the process was started decides paths and behaviour (`RunMode` in `main/install/runContext.ts`):
 
@@ -49,11 +51,12 @@ Start order in `main/index.ts` (`whenReady`): install mode, lock, data folders, 
 
 ## Routes
 
-The left Rail (`components/shell/Rail.tsx`) lists `PRIMARY_ROUTES` from `components/shell/routes.ts`; 活动 and 设置 sit at its bottom. The right 工具条 (`components/shell/RightRail.tsx`) opens the tool windows that live beside the page instead of replacing it: 设备 (`/devices`, the compute-device manager), the Studio's 助手 and 解析 panels, and, when enabled, Bot (`/moss-bot`). Pages stay mounted once visited (`PageHost` in `App.tsx`); unknown paths show `/studio`.
+The left Rail (`components/shell/Rail.tsx`) lists `PRIMARY_ROUTES` from `components/shell/routes.ts`; 活动 and 设置 sit at its bottom. The right 工具条 (`components/shell/RightRail.tsx`) opens the tool windows that live beside the page instead of replacing it: 设备 (`/devices`, the compute-device manager), the Studio's 助手 and 解析 panels, and, when enabled, Bot (`/moss-bot`). Home also has a global Moss Bot entry. Pages stay mounted once visited (`PageHost` in `App.tsx`); unknown paths return to the last main page, initially `/home`.
 
 | Route | Page | Shown |
 | --- | --- | --- |
-| `/studio` | 创作, `pages/Studio.tsx` → `pages/studio/StudioPage.tsx` | Always; the default |
+| `/home` | 首页, `pages/Home.tsx` → `pages/home/HomePage.tsx` | Always; the default launch route. Shows recent projects, capability availability, and in-app creative references |
+| `/studio` | 创作, `pages/Studio.tsx` → `pages/studio/StudioPage.tsx` | Always; the existing image board. Home opens a selected or new project here |
 | `/moss-bot` | Entry link for Bot mode on the right 工具条: the Studio in Bot mode with its right agent cabin (`pages/mossBot/`, [ADR-0018](/docs/decisions/0018-moss-bot-mode.md)) | When `Settings.mossBotEnabled`; its first open before omp and a language model are connected shows the welcome card (`MossBotOnboarding.tsx`). Bot mode is a workspace state (`useShell.mossBotMode`), not just this route: after it is opened, Settings, 模型, 设备, 解析 and page switches do not leave it; the Bot button turns it off |
 | `/manga` | 漫画, `pages/Manga.tsx` → `pages/manga/MangaPage.tsx` ([manga.md](/docs/reference/manga.md)) | Always |
 | `/library` | 作品, `pages/Library.tsx` | Always |
@@ -61,7 +64,7 @@ The left Rail (`components/shell/Rail.tsx`) lists `PRIMARY_ROUTES` from `compone
 | `/training`, `/training/<id>` | 训练, `pages/Training.tsx` → `pages/training/TrainingPage.tsx`: the list, or one training ([training.md](/docs/reference/training.md)) | When `Settings.trainingEnabled` |
 | `/settings/<section>` | 设置, `pages/Settings.tsx` | From the Rail's bottom button; also a left slide-over card, with its sections as tabs |
 | `/devices` | 算力设备, `pages/settings/DevicesPanel.tsx` | From the right 工具条's 设备 button; a right tool window that reuses `pages/settings/DevicesSection.tsx` |
-| `/setup` | 准备开始创作, `pages/Setup.tsx`, full page without the Rail | While `Settings.onboardingState` is `pending` the app redirects here. 开始下载 installs the engine plan and the recommended model as one preparation (`lib/preparation.ts`); the Studio's 生成 button shows the same progress while it runs (`lib/usePreparation.ts`) |
+| `/setup` | 准备开始创作, `pages/Setup.tsx`, full page without the Rail | While `Settings.onboardingState` is `pending` the app redirects here. 开始下载 installs the engine plan and the recommended model as one preparation (`lib/preparation.ts`); completing preparation returns to `/home`. Explicit defer actions can still open `/studio` |
 
 Settings sections (`pages/settings/sections.ts`): `general` 通用, `devices` 设备与引擎, `storage` 存储, `network` 网络, `llm` 语言模型, `features` 功能, `training` 训练 (listed only while `Settings.trainingEnabled` is on, `visibleSections`), `updates` 通知与更新, `about` 关于. Bare `/settings` and unknown names open 通用; older names (`engine`, `engines`, `remote`, `hosts`, `lan`, `alerts`, `notifications`, `diagnostics`, `appearance`) map to the current section (`ALIASES`).
 
@@ -77,6 +80,7 @@ Old routes redirect (`LEGACY_REDIRECTS`): `/gallery` → `/library`; `/engines`,
 | --- | --- |
 | `renderer/src/components/ui.tsx`, `components/common/`, `components/form.tsx` | The shared primitives every page uses ([ui-rules.md](/docs/reference/ui-rules.md)) |
 | `components/shell/` | Rail, RightRail, SidePanel, Titlebar, ActivityPanel, routes |
+| `pages/home/` | Project home prototype, capability directory, and creative reference window |
 | `components/update/` | The update chip and its model |
 | `pages/studio/` | The node board: cards, wires, ports, runs, recipes, assistant |
 | `pages/mossBot/` | Standalone Moss Bot partner chat, infinite sticky-note canvas, and memory sheet |

@@ -19,6 +19,7 @@ import { RightRail } from './components/shell/RightRail'
 import { SidePanel } from './components/shell/SidePanel'
 import { LEGACY_REDIRECTS, routeRoot, visibleRoutes } from './components/shell/routes'
 import { Titlebar } from './components/shell/Titlebar'
+import { HomePage } from './pages/Home'
 import { LibraryPage } from './pages/Library'
 import { MangaPage } from './pages/Manga'
 import { ModelsPage } from './pages/Models'
@@ -31,13 +32,14 @@ import { StudioPage } from './pages/Studio'
 import { TrainingPage } from './pages/Training'
 
 const PAGE_COMPONENTS: Record<string, React.ComponentType> = {
+  '/home': HomePage,
   '/manga': MangaPage,
   '/library': LibraryPage,
   '/training': TrainingPage,
 }
 
 /** Pages replace the workspace; tool windows open over it and leave it mounted. */
-const PAGE_ROUTES = new Set(['/studio', '/manga', '/library', '/training'])
+const PAGE_ROUTES = new Set(['/home', '/studio', '/manga', '/library', '/training'])
 
 /**
  * Pages stay mounted once visited (Studio is expensive to rebuild), but only the
@@ -132,7 +134,7 @@ function useDiagnosticToasts(): void {
 function usePassiveRendererErrorCapture(enabled: boolean): void {
   useEffect(() => {
     if (!enabled) return
-    const currentScene = (): string => window.location.hash.replace(/^#/, '').split('?')[0] || '/studio'
+    const currentScene = (): string => window.location.hash.replace(/^#/, '').split('?')[0] || '/home'
     const onError = (event: ErrorEvent): void => {
       const err = event.error instanceof Error ? event.error : null
       void call(Ipc.feedbackReportRendererError, {
@@ -213,13 +215,13 @@ function StudioShell(): React.JSX.Element {
 
   const routes = visibleRoutes(settings)
   const isPage = (route: string): boolean => PAGE_ROUTES.has(route) && routes.some((item) => item.to === route)
-  const lastMain = useRef('/studio')
+  const lastMain = useRef('/home')
   if (isPage(root)) lastMain.current = root
   else if (root === '/moss-bot' && mossBotEnabled) lastMain.current = '/moss-bot'
-  const fallbackRoute = isPage(lastMain.current) || (lastMain.current === '/moss-bot' && mossBotEnabled) ? lastMain.current : '/studio'
+  const fallbackRoute = isPage(lastMain.current) || (lastMain.current === '/moss-bot' && mossBotEnabled) ? lastMain.current : '/home'
   const panel: 'models' | 'settings' | null = root === '/models' ? 'models' : root === '/settings' ? 'settings' : null
   const devicesOpen = root === '/devices'
-  const activeRoute = panel || devicesOpen ? fallbackRoute : isPage(root) ? root : '/studio'
+  const activeRoute = panel || devicesOpen ? fallbackRoute : isPage(root) ? root : fallbackRoute
   const active = activeRoute === '/moss-bot' ? '/studio' : activeRoute
 
   const backToMain = useCallback(() => void navigate(fallbackRoute), [navigate, fallbackRoute])

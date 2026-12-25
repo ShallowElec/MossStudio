@@ -117,7 +117,7 @@ describe('first run', () => {
       window.__mock.emit(Events.mossInferDownload, fixtures.engineDownloadFixture({ phase: 'done', bytes: 900_000_000, percent: 100 }))
       for (const task of [...state.downloads]) window.__mock.playDownload(task)
     })
-    await expect.poll(() => hash(page)).toBe('#/studio')
+    await expect.poll(() => hash(page)).toBe('#/home')
     expect((await app.calls<{ onboardingState?: string }>('settings:update')).at(-1)).toEqual({ onboardingState: 'completed' })
     await expect.poll(() => page.getByText('模型准备好了，可以生成了').isVisible()).toBe(true)
   })

@@ -16,7 +16,7 @@ const smoke = process.argv.includes('--smoke')
 const config: Record<WindowKind, { width: number; height: number; minWidth: number; minHeight: number; route: string; title: string }> = {
   // Tiling window managers (Hyprland, Sway) may give a window less than its minimum, and the page is then
   // laid out at the minimum and cut off on the right. Keep the minimum at a size every screen layout can hold.
-  studio: { width: 1600, height: 1000, minWidth: 1024, minHeight: 640, route: '/studio', title: 'MossStudio' },
+  studio: { width: 1600, height: 1000, minWidth: 1024, minHeight: 640, route: '/home', title: 'MossStudio' },
 }
 
 const TITLEBAR_HEIGHT = 40

@@ -30,6 +30,7 @@ Developer documentation for MossStudio: an Electron + React + TypeScript desktop
 | The Studio assistant: tools, cards, 自主 and 审批 modes | [reference/studio-assistant.md](reference/studio-assistant.md) |
 | External Agents (外部 Agent): the MCP server, Moss Bot delegation, capability registry, approvals, connecting Codex and Claude Code, the 协同 panel | [reference/external-agents.md](reference/external-agents.md) |
 | MCP tool counts by profile and prefix | [reference/mcp-tool-inventory.md](reference/mcp-tool-inventory.md) |
+| The proposed multi-modal Studio direction and OpenMOSS model/service survey | [decisions/0019-modality-neutral-studio.md](decisions/0019-modality-neutral-studio.md), [records/2026-12-25-openmoss-model-survey.md](records/2026-12-25-openmoss-model-survey.md) |
 | 漫画: series, 人物卡, storyboard by language model, page frames and 抽卡, drawing queue and review, lettering, export | [reference/manga.md](reference/manga.md), test report [records/2026-11-12-manga-test-report.md](records/2026-11-12-manga-test-report.md), review fixes [records/2026-11-12-manga-review-fixes.md](records/2026-11-12-manga-review-fixes.md), character consistency [records/2026-11-13-manga-consistency.md](records/2026-11-13-manga-consistency.md) |
 | Why the Studio is a node board, and what it refuses to be | [explanation/studio-design.md](explanation/studio-design.md) |
 | Engines and GPUs: CUDA packages, 兼容模式 (Vulkan), AMD 原生 (HIP), tiers, remote hosts, Worker hosts | [reference/engines.md](reference/engines.md) |
@@ -55,6 +56,7 @@ Decisions are ADRs in [decisions/](decisions/README.md), one per choice, never e
 | --- | --- |
 | MossInfer is the only inference engine | [0009](decisions/0009-mossinfer-inference.md), amended by [0012](decisions/0012-vulkan-and-hip-cli-engines.md) (Vulkan and HIP) |
 | Rail navigation and the node board | [0011](decisions/0011-rail-navigation-and-node-board.md), which supersedes [0008](decisions/0008-studio-window-and-dock.md) |
+| A modality-neutral Studio with typed task cards | Proposed [0019](decisions/0019-modality-neutral-studio.md), amending [0011](decisions/0011-rail-navigation-and-node-board.md); OpenMOSS findings in [the dated survey](records/2026-12-25-openmoss-model-survey.md) |
 | Own installer, launcher and signed updates | [0010](decisions/0010-own-installer-and-signed-updates.md), amended by [0014](decisions/0014-nightly-update-channel.md) (nightly channel) |
 | The Trainer stays an external Python tool; training runs in the main window | [0002](decisions/0002-trainer-backend.md), amended by [0015](decisions/0015-training-in-the-main-window.md) (no trainer window) |
 | How these docs are organised | [0013](decisions/0013-documentation-structure-and-language.md) |

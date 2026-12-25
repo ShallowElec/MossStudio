@@ -218,7 +218,7 @@ export function SetupPage(): React.JSX.Element {
   const modelStep = view.steps.find((step) => step.id === 'model')
   const failedStep = view.steps.find((step) => step.state === 'error')
 
-  // Everything in place: straight to the board. Say so only if it was downloading here.
+  // Everything in place: continue to the project home. Say so only if it was downloading here.
   const sawRunning = useRef(false)
   if (running) sawRunning.current = true
   const finishing = useRef(false)
@@ -229,7 +229,7 @@ export function SetupPage(): React.JSX.Element {
     void saveSettings({ onboardingState: 'completed' })
       .then(() => {
         if (sawRunning.current) toast.push('模型准备好了，可以生成了', 'success')
-        void navigate('/studio', { replace: true })
+        void navigate('/home', { replace: true })
       })
       .catch((error: unknown) => {
         finishing.current = false
