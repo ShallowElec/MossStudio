@@ -21,6 +21,39 @@ import {
 } from '@shared/capabilities'
 import { AGENT_TOOL_NAMES } from '@shared/agent/registry'
 
+describe('MCP tool workflow descriptions', () => {
+  it('documents Bot image intent, conditions and follow-up steps', () => {
+    const run = BUILTIN_CAPABILITY_REGISTRY.getAction('bot.agent.run')!.descriptor
+    const status = BUILTIN_CAPABILITY_REGISTRY.getAction('bot.agent.status')!.descriptor
+    const cancel = BUILTIN_CAPABILITY_REGISTRY.getAction('bot.agent.cancel')!.descriptor
+    for (const keyword of [
+      'When to use',
+      'Do NOT use',
+      'Preconditions',
+      'Next step',
+      'See also',
+      'Limits',
+      'intentImages',
+      'referenceImages',
+      'intentCaptions',
+    ]) {
+      expect(run.description).toContain(keyword)
+    }
+    expect(status.description).toContain('Next step')
+    expect(cancel.description).toContain('Preconditions')
+    expect(APP_ACTION_SCHEMAS['bot.agent.run'].shape.intentImages.description).toContain('never imported or wired')
+    expect(APP_ACTION_SCHEMAS['bot.agent.run'].shape.referenceImages.description).toContain('import onto the active board')
+  })
+
+  it('connects image import and generation workflow in tool descriptions', () => {
+    const importTool = BUILTIN_CAPABILITY_REGISTRY.getAction('studio.projects.import_image')!.descriptor
+    const connectTool = STUDIO_CAPABILITY_PACKS.flatMap((pack) => pack.actions).find((action) => action.id === 'studio.wires.connect')!
+    const generateTool = STUDIO_CAPABILITY_PACKS.flatMap((pack) => pack.actions).find((action) => action.id === 'studio.runs.generate')!
+    expect(importTool.description).toContain('studio__wires__connect')
+    expect(connectTool.description).toContain('studio__board__diagnose')
+    expect(generateTool.description).toContain('system__jobs__get')
+  })
+})
 interface JsonSchemaNode {
   type?: string
   properties?: Record<string, JsonSchemaNode>
@@ -64,11 +97,17 @@ describe('shared/capabilities protocol and registry', () => {
     )
   })
 
-  it('registers all 18 MossStudio packs with closed top-level JSON Schemas and zero duplicate ids or aliases', () => {
-    const allFlags = { gbcEnabled: true, trainingEnabled: true, remoteHostsEnabled: true, externalImageEditEnabled: true }
+  it('registers all 19 MossStudio packs with closed top-level JSON Schemas and zero duplicate ids or aliases', () => {
+    const allFlags = {
+      gbcEnabled: true,
+      trainingEnabled: true,
+      remoteHostsEnabled: true,
+      externalImageEditEnabled: true,
+      mossBotDelegateEnabled: true,
+    }
     const actions = BUILTIN_CAPABILITY_REGISTRY.listActions({ enabledFlags: allFlags })
     expect(STUDIO_CAPABILITY_PACKS.length).toBe(7)
-    expect(ALL_CAPABILITY_PACKS.length).toBe(18)
+    expect(ALL_CAPABILITY_PACKS.length).toBe(19)
     expect(actions.length).toBe(Object.keys(STUDIO_ACTION_SCHEMAS).length + Object.keys(APP_ACTION_SCHEMAS).length)
 
     for (const action of actions) {

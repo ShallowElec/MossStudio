@@ -40,7 +40,68 @@ const trainingPatchSchema = z
   })
   .describe('Fields to update on a draft training project.')
 
+const delegatedImages = z
+  .array(
+    z.strictObject({
+      mime: z.enum(['image/png', 'image/jpeg', 'image/webp']).describe('Must match both data URL and decoded image header.'),
+      dataUrl: z.string().max(5_600_000).describe('Inline base64 data URL, not a file path or network URL.'),
+    }),
+  )
+  .max(4)
+  .optional()
+
 export const APP_ACTION_SCHEMAS = {
+  'bot.agent.status': z.strictObject({
+    taskId: z
+      .string()
+      .min(1)
+      .max(120)
+      .optional()
+      .describe('Omit to check readiness and capabilities. To poll, pass the delegation taskId, not a GPU job id.'),
+  }),
+  'bot.agent.run': z.strictObject({
+    prompt: z
+      .string()
+      .min(1)
+      .max(6000)
+      .trim()
+      .min(1)
+      .describe('Describe the goal, what to learn from intent images, and any init strength or reference role.'),
+    sessionKey: z
+      .string()
+      .regex(/^[a-zA-Z0-9_-]{1,48}$/)
+      .optional()
+      .describe(
+        'Optional isolated conversation key; defaults to default. Use a new key to separate context; 1-48 letters, digits, _ or -.',
+      ),
+    wait: z.boolean().optional().describe('Wait for final task result (default true); false returns taskId and next polling instructions.'),
+    timeoutMs: z
+      .number()
+      .int()
+      .min(5000)
+      .max(480000)
+      .optional()
+      .describe('Total deadline including generation; 5000-480000 ms, default 240000.'),
+    resetSession: z.boolean().optional().describe('Clear this worker session before starting the delegated task.'),
+    attachments: z.array(filePath).max(4).optional().describe('Optional local gallery or project files; up to 4 validated paths.'),
+    referenceImages: delegatedImages.describe(
+      'Condition images: import onto the active board, then wire as init or reference. Shared limit with intentImages: 4 images, 4 MiB each, 5 MiB total.',
+    ),
+    intentImages: delegatedImages.describe(
+      'Bot understanding only; never imported or wired. Shared limit with referenceImages: 4 images, 4 MiB each, 5 MiB total. Vision models receive image blocks; text-only models need caller-provided intentCaptions, one per image.',
+    ),
+    intentCaptions: z
+      .array(z.string().trim().min(1).max(1200))
+      .max(4)
+      .optional()
+      .describe(
+        'Caller-provided text-only descriptions, one per intentImages item, max 1200 chars each. MossStudio does not generate captions.',
+      ),
+  }),
+  'bot.agent.cancel': z.strictObject({
+    taskId: z.string().min(1).max(120).describe('Running delegation id returned by bot__agent__run.'),
+    cancelJobs: z.boolean().optional().describe('Stop owned GPU jobs (default true); false leaves them running.'),
+  }),
   'image.edit.run': imageEditArgs,
   // ---- remote.hosts ----
   'remote.hosts.list': z.strictObject({}),
@@ -269,7 +330,7 @@ export const APP_ACTION_SCHEMAS = {
       .optional()
       .describe('Which guide to read: tools, promptcraft, layout, or all (default).'),
     profile: z
-      .enum(['compact', 'moss-standard', 'moss-layout', 'atomic', 'proposal-only', 'custom'])
+      .enum(['bot-only', 'compact', 'moss-standard', 'moss-layout', 'atomic', 'full', 'proposal-only', 'custom'])
       .optional()
       .describe('Optional Tool Profile to synthesize the Skill guide for.'),
     enabledPacks: z
@@ -292,6 +353,60 @@ function short(value: string, limit = 20): string {
 }
 
 export const APP_CAPABILITY_PACKS: readonly BuiltinCapabilityPack[] = [
+  {
+    protocolVersion: CAPABILITY_PROTOCOL_VERSION,
+    id: 'bot.agent',
+    title: 'Moss Bot 创作委派',
+    version: '1.0.0',
+    featureFlag: 'mossBotDelegateEnabled',
+    requiresPacks: [],
+    contexts: [],
+    skills: [],
+    actions: [
+      {
+        id: 'bot.agent.status',
+        title: '查看 Moss Bot 状态',
+        description:
+          'When to use: check readiness before delegation or inspect a task. Do NOT use for GPU job ids; use system__jobs__get for those. Preconditions: taskId must come from bot__agent__run. Next step: follow next while running, inspect outputs when completed, or use bot__agent__cancel. See also: bot__agent__run and bot__agent__cancel. Limits: taskId is 1-120 characters.',
+        inputSchema: APP_ACTION_SCHEMAS['bot.agent.status'],
+        target: 'main',
+        scope: 'session',
+        effects: ['read'],
+        policyFloor: 'auto',
+        requires: [],
+        headless: 'supported',
+        summarize: () => '查看 Moss Bot 状态',
+      },
+      {
+        id: 'bot.agent.run',
+        title: '委派 Moss Bot 创作',
+        description:
+          'When to use: delegate a creative task. Do NOT use for manual board edits or actions requiring human approval. Preconditions: bot__agent__status reports ready. Next step: with wait=false poll status by taskId, then inspect outputs. See also: bot__agent__cancel. Limits: 4 inline images, 4 MiB each, 5 MiB combined; 8 MiB request. intentImages inform the Bot only, never the board; for text-only models pair each with intentCaptions. Example: {"prompt":"Study the mood","intentImages":[{"mime":"image/png","dataUrl":"data:image/png;base64,..."}],"intentCaptions":["Warm dusk"]}. referenceImages are imported and wired as init or reference conditions. Example: {"prompt":"Redraw via init at 0.6","referenceImages":[{"mime":"image/png","dataUrl":"data:image/png;base64,..."}]}. Never silently retry without images.',
+        inputSchema: APP_ACTION_SCHEMAS['bot.agent.run'],
+        target: 'main',
+        scope: 'session',
+        effects: ['write', 'run'],
+        policyFloor: 'auto',
+        requires: [],
+        headless: 'requires-ui',
+        summarize: () => '委派 Moss Bot 创作',
+      },
+      {
+        id: 'bot.agent.cancel',
+        title: '停止 Moss Bot 委派任务',
+        description:
+          'When to use: stop a running delegation. Do NOT use for unrelated GPU jobs. Preconditions: taskId is the delegation id from bot__agent__run/status. Next step: call bot__agent__status to confirm. See also: bot__agent__run and bot__agent__status. Limits: cancelJobs defaults true and stops jobs owned by this delegation; false leaves them running.',
+        inputSchema: APP_ACTION_SCHEMAS['bot.agent.cancel'],
+        target: 'main',
+        scope: 'session',
+        effects: ['run'],
+        policyFloor: 'auto',
+        requires: [],
+        headless: 'supported',
+        summarize: () => '停止 Moss Bot 委派任务',
+      },
+    ],
+  },
   {
     protocolVersion: CAPABILITY_PROTOCOL_VERSION,
     id: 'image.edit',
@@ -536,7 +651,8 @@ export const APP_CAPABILITY_PACKS: readonly BuiltinCapabilityPack[] = [
       {
         id: 'studio.projects.import_image',
         title: '导入图片到画板',
-        description: 'Import an existing local or Library image file into the open Studio project as an image Canvas card.',
+        description:
+          'Precondition: select an open Studio project and provide a validated Library or project image. Import the condition image to the board, then pass its returned card id to studio__wires__connect. For Bot intent understanding only, use bot__agent__run.intentImages instead.',
         inputSchema: APP_ACTION_SCHEMAS['studio.projects.import_image'],
         target: 'renderer',
         scope: 'project',
@@ -670,7 +786,8 @@ export const APP_CAPABILITY_PACKS: readonly BuiltinCapabilityPack[] = [
       {
         id: 'library.assets.list',
         title: '浏览作品',
-        description: 'List or search generated pictures in 作品 (Library) by prompt keyword, project id, time or pagination cursor.',
+        description:
+          'Find generated pictures, not local files. Page by cursor; if empty, broaden the query. Pass the selected path to library__assets__read_image.',
         inputSchema: APP_ACTION_SCHEMAS['library.assets.list'],
         target: 'main',
         scope: 'application',
@@ -696,7 +813,8 @@ export const APP_CAPABILITY_PACKS: readonly BuiltinCapabilityPack[] = [
       {
         id: 'library.assets.read_image',
         title: '读取作品图像',
-        description: 'Read one Library image as base64 + mime so a vision-capable agent can visually inspect generated results.',
+        description:
+          'Inspect one result from library__assets__list with a vision model. Not a board import. Refresh the listing if the path expired.',
         inputSchema: APP_ACTION_SCHEMAS['library.assets.read_image'],
         target: 'main',
         scope: 'application',
@@ -758,7 +876,8 @@ export const APP_CAPABILITY_PACKS: readonly BuiltinCapabilityPack[] = [
       {
         id: 'models.catalog.installed',
         title: '查看已装模型',
-        description: 'List installed model files, installed bundles and installed LoRAs ready to use now.',
+        description:
+          'Before generation resolve bundle and LoRA ids locally, not from downloads. If missing, ask before installing; check system__engine__features where available.',
         inputSchema: APP_ACTION_SCHEMAS['models.catalog.installed'],
         target: 'main',
         scope: 'application',
@@ -1206,7 +1325,8 @@ export const APP_CAPABILITY_PACKS: readonly BuiltinCapabilityPack[] = [
       {
         id: 'system.engine.status',
         title: '查看引擎状态',
-        description: 'Return current local MossInfer engine readiness, active devices and installation state.',
+        description:
+          'Check local installation and GPU readiness before system__engine__features. If unavailable fix setup first; not a generation progress query.',
         inputSchema: APP_ACTION_SCHEMAS['system.engine.status'],
         target: 'main',
         scope: 'application',
@@ -1220,7 +1340,7 @@ export const APP_CAPABILITY_PACKS: readonly BuiltinCapabilityPack[] = [
         id: 'system.engine.features',
         title: '查看引擎支持能力',
         description:
-          'Query supported engine features (imageInput, control, references, hires, samplers, lora, enum values) for a GPU or remote host.',
+          'After system__engine__status check imageInput, control, references, samplers and LoRA for the selected GPU or host before studio__wires__connect. Stop if unsupported; do not infer vision support.',
         inputSchema: APP_ACTION_SCHEMAS['system.engine.features'],
         target: 'main',
         scope: 'application',
