@@ -18,7 +18,9 @@ import type { CapabilityRegistry, SynthesizedSkill } from './registry'
  * different agents and safety postures without duplicating tool definitions.
  */
 
-export type ToolProfileId = 'compact' | 'moss-standard' | 'moss-layout' | 'atomic' | 'proposal-only' | 'custom'
+export type ToolProfileId = 'bot-only' | 'compact' | 'moss-standard' | 'moss-layout' | 'atomic' | 'full' | 'proposal-only' | 'custom'
+
+const BOT_ACTIONS = new Set(['bot.agent.status', 'bot.agent.run', 'bot.agent.cancel'])
 
 export interface ToolProfileOptions {
   profile: ToolProfileId
@@ -41,6 +43,7 @@ export interface ProjectedToolset {
 }
 
 export const COMPACT_PROFILE_PACKS: readonly CapabilityId[] = [
+  'bot.agent',
   'studio.board.read',
   'studio.ask',
   'studio.board.cards',
@@ -108,7 +111,9 @@ export function projectCapabilities(registry: CapabilityRegistry, options: ToolP
     headlessOnly: options.headlessOnly,
     ...(options.profile === 'proposal-only' ? { excludeEffects: MUTATING_EFFECTS } : {}),
   })
-  const actions = options.excludePacks?.length ? listed.filter((action) => !options.excludePacks!.includes(action.packId)) : listed
+  const actions = listed.filter(
+    (action) => !options.excludePacks?.includes(action.packId) && (options.profile !== 'bot-only' || BOT_ACTIONS.has(action.id)),
+  )
   const tools = registry.toToolDefinitions(actions, { nameStyle: options.nameStyle ?? 'canonical' })
   const skill = registry.synthesizeSkill({
     actions,

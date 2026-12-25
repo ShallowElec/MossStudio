@@ -163,7 +163,14 @@ describe('main/capabilities dispatcher and audit trail', () => {
     const handlers = createBuiltinMainHandlers()
     const mainActions = registry
       .listActions({
-        enabledFlags: { gbcEnabled: true, trainingEnabled: true, externalImageEditEnabled: true, agentProblemReportEnabled: true },
+        enabledFlags: {
+          gbcEnabled: true,
+          trainingEnabled: true,
+          remoteHostsEnabled: true,
+          externalImageEditEnabled: true,
+          agentProblemReportEnabled: true,
+          mossBotDelegateEnabled: true,
+        },
       })
       .filter((action) => action.target === 'main')
 

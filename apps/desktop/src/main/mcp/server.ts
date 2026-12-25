@@ -18,7 +18,9 @@ import {
 import { createBuiltinMainDispatcher, listCapabilityAudit, type MainCapabilityDispatcher } from '../capabilities'
 import { app } from 'electron'
 import { paths } from '../lib/paths'
+import { getSettings } from '../services/settings'
 import { attachCapabilityApproval } from '../agentHub'
+import { delegationVision } from '../mossBot/protocolDelegate'
 
 /**
  * Standard MCP (Model Context Protocol) Streamable HTTP server for MossStudio.
@@ -39,7 +41,23 @@ import { attachCapabilityApproval } from '../agentHub'
 export const MCP_PROTOCOL_VERSION = '2025-03-26'
 /** Versions this server speaks; `initialize` answers with the client's when listed, else with ours. */
 export const MCP_SUPPORTED_VERSIONS: readonly string[] = ['2024-11-05', MCP_PROTOCOL_VERSION, '2025-06-18']
-const MAX_BODY_BYTES = 4 * 1024 * 1024
+const MAX_BODY_BYTES = 8 * 1024 * 1024
+const MAX_STANDARD_BODY_BYTES = 4 * 1024 * 1024
+export function bodyLimitFor(body: unknown): number {
+  const request = body as { method?: unknown; params?: { name?: unknown } } | null
+  const name = request?.params?.name
+  return request?.method === 'tools/call' && (name === 'bot.agent.run' || name === 'bot__agent__run')
+    ? MAX_BODY_BYTES
+    : MAX_STANDARD_BODY_BYTES
+}
+
+export function bodyTooLarge(limit: number): Error & { code: string; retryable: false; suggestion: string } {
+  return Object.assign(new Error(`Request body exceeds the ${limit / 1024 / 1024} MiB limit.`), {
+    code: 'E_BODY_TOO_LARGE',
+    retryable: false as const,
+    suggestion: 'Reduce the request size and retry.',
+  })
+}
 
 /** Packs no MCP client is offered, whatever its profile. */
 export const MCP_EXCLUDED_PACKS: readonly CapabilityId[] = ['studio.ask']
@@ -98,6 +116,7 @@ export interface McpServerInstance {
   readonly port: number
   readonly discoveryPath: string
   getState(includeToken?: boolean): McpServerState
+  refreshDiscovery(): void
   setProfile(profile: ToolProfileId, enabledPacks?: readonly CapabilityId[]): McpServerState
   stop(): Promise<void>
 }
@@ -163,12 +182,15 @@ async function readJsonBody(req: IncomingMessage): Promise<unknown> {
   for await (const chunk of req) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
     size += buf.length
-    if (size > MAX_BODY_BYTES) throw new Error('Request body exceeds 4 MiB limit')
+    if (size > MAX_BODY_BYTES) throw bodyTooLarge(MAX_BODY_BYTES)
     chunks.push(buf)
   }
   const text = Buffer.concat(chunks).toString('utf8').trim()
   if (!text) return {}
-  return JSON.parse(text)
+  const body = JSON.parse(text)
+  const limit = bodyLimitFor(body)
+  if (size > limit) throw bodyTooLarge(limit)
+  return body
 }
 
 function bundledStdioBridgeSource(): string | null {
@@ -204,6 +226,93 @@ function resolveStdioBridgePath(): string {
   return bundledStdioBridgeSource() ?? stablePath
 }
 
+export function structuredToolError(code: string, message: string) {
+  const retryable = code === 'E_MOSS_BOT_BUSY' || code === 'E_TIMEOUT'
+  const suggestion =
+    code === 'E_FEATURE_OFF'
+      ? 'Enable Moss Bot and external agents, then check bot__agent__status.'
+      : code === 'E_MOSS_BOT_BUSY'
+        ? 'Poll bot__agent__status and retry after the active task finishes.'
+        : code === 'E_UNATTENDED_APPROVAL'
+          ? 'Use an unattended-safe tool or complete the approval in the desktop app.'
+          : code === 'E_TIMEOUT'
+            ? 'Check bot__agent__status and active jobs before starting another task.'
+            : code === 'E_BODY_TOO_LARGE'
+              ? 'Reduce the request size and retry.'
+              : code === 'E_AGENT_PATH'
+                ? 'Use an accessible local image in a supported format.'
+                : 'Check the error details, arguments and available tools before retrying.'
+  return { code, message, retryable, suggestion }
+}
+
+function handoff(
+  actionId: string,
+  result: AiToolResult,
+  allowed: Set<string>,
+  profile: ToolProfileId,
+  profileCounts: Record<string, number>,
+) {
+  let value: Record<string, unknown>
+  try {
+    value = JSON.parse(result.content)
+  } catch {
+    value = { message: result.content }
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return { ...result, hints: ['Inspect content before continuing.'] }
+  const follow: Record<string, string[]> = {
+    'studio.projects.import_image': ['studio.wires.connect'],
+    'studio.wires.connect': ['studio.wires.configure_init', 'studio.wires.configure_references'],
+    'studio.wires.configure_init': ['studio.board.diagnose'],
+    'studio.wires.configure_references': ['studio.board.diagnose'],
+    'studio.board.diagnose': ['studio.runs.generate'],
+    'studio.runs.generate': ['system.jobs.get'],
+    'library.assets.list': ['library.assets.read_image'],
+    'models.catalog.installed': ['system.engine.features'],
+    'system.engine.status': ['system.engine.features'],
+    'system.engine.features': ['studio.board.diagnose'],
+  }
+  const hints = (follow[actionId] ?? [])
+    .filter((name) => allowed.has(name))
+    .map((name) => toMcpToolName(name as Parameters<typeof toMcpToolName>[0]))
+  if (actionId === 'bot.agent.status' && result.ok) value.capabilities = capabilities(profile, allowed, profileCounts)
+  if (!result.ok || value.status === 'error') {
+    const message = String(value.error ?? value.message ?? 'Tool failed')
+    const code = value.code ?? message.match(/^E_[A-Z_]+/)?.[0] ?? 'E_TOOL_FAILED'
+    const failure = structuredToolError(String(code), message)
+    Object.assign(value, failure)
+    hints.push(failure.suggestion)
+  } else if (actionId.startsWith('bot.agent.')) {
+    if (value.status === 'running') {
+      value.next = { tool: 'bot__agent__status', args: { taskId: value.taskId }, pollAfterMs: 2000 }
+      hints.push('Poll the delegation again after pollAfterMs.')
+    } else if (value.status === 'completed') {
+      hints.push('Read outputs and toolsUsed; completion alone does not imply a generated image.')
+    } else if (value.status === 'aborted') hints.push('Stop polling. Check retained jobs if cancelJobs was false.')
+    else if (value.ready && allowed.has('bot.agent.run')) hints.push('bot__agent__run')
+    else hints.push('Check engine, model and profile before delegating.')
+  }
+  return { ...result, content: JSON.stringify({ hints, ...value }) }
+}
+
+function capabilities(profile: ToolProfileId, allowed: Set<string>, toolCounts: Record<string, number>) {
+  const enabled = allowed.has('bot.agent.run')
+  const visionMode = enabled ? delegationVision().mode : 'none'
+  return {
+    profile,
+    toolCount: allowed.size,
+    toolCounts,
+    botAgentProtocolVersion: 2,
+    referenceImages: enabled,
+    intentImages: visionMode !== 'none',
+    visionMode,
+    refModes: enabled ? ['init', 'reference'] : [],
+    maxImages: 4,
+    maxImageBytes: 4194304,
+    maxTotalImageBytes: 5242880,
+    maxMcpRequestBytes: MAX_BODY_BYTES,
+  }
+}
+
 function formatToolCallResult(actionId: string, result: AiToolResult): Record<string, unknown> {
   if (!result.ok) {
     return {
@@ -220,7 +329,12 @@ function formatToolCallResult(actionId: string, result: AiToolResult): Record<st
         bytes?: number
       }
       if (typeof parsed.base64 === 'string' && parsed.base64.length > 0 && typeof parsed.mime === 'string') {
-        const meta = { path: parsed.path, mime: parsed.mime, bytes: parsed.bytes }
+        const meta = {
+          path: parsed.path,
+          mime: parsed.mime,
+          bytes: parsed.bytes,
+          hints: ['Inspect the image block; no board changes were made.'],
+        }
         return {
           content: [
             { type: 'image', data: parsed.base64, mimeType: parsed.mime },
@@ -249,17 +363,51 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
   let enabledPacks: readonly CapabilityId[] | undefined = options.initialPacks
   let stopped = false
 
-  const activeProjected = () =>
+  const project = (selected: ToolProfileId = profile) =>
     dispatcher.list({
-      profile,
-      enabledPacks,
+      profile: selected,
+      enabledPacks: selected === profile ? enabledPacks : undefined,
       // 问你一句 / 等你确认 cards show only in the 助手's chat: an Agent asking there would wait for an answer nobody sees.
       excludePacks: MCP_EXCLUDED_PACKS,
       nameStyle: 'canonical',
     })
 
-  const mcpSkillMarkdown = (): string => {
-    const projected = activeProjected()
+  const activeProjected = (selected = profile) => {
+    const projected = project(selected)
+    if (selected === profile) return projected
+    const allowed = new Set(project().actions.map((action) => action.id))
+    const actions = projected.actions.filter((action) => allowed.has(action.id))
+    return { ...projected, actions, skill: dispatcher.registry.synthesizeSkill({ actions }) }
+  }
+  const toolCounts = () =>
+    Object.fromEntries(
+      ['bot-only', 'compact', 'moss-standard', 'moss-layout', 'atomic', 'full', 'proposal-only'].map((id) => [
+        id,
+        project(id as ToolProfileId).actions.length,
+      ]),
+    ) as Record<string, number>
+  const discovery = (projected: ReturnType<typeof project>) => {
+    const presets: ToolProfileId[] = [
+      'bot-only',
+      'compact',
+      'moss-standard',
+      'moss-layout',
+      'atomic',
+      'full',
+      'proposal-only',
+      ...(profile === 'custom' ? ['custom' as const] : []),
+    ]
+    const profiles = Object.fromEntries(presets.map((id) => [id, project(id).actions.length]))
+    return {
+      profiles,
+      defaultProfile: profile,
+      botAgentProtocolVersion: 2,
+      capabilities: capabilities(projected.profile, new Set(projected.actions.map((action) => action.id)), toolCounts()),
+    }
+  }
+  const mcpSkillMarkdown = (projected = activeProjected()): string => {
+    if (projected.profile === 'bot-only')
+      return 'Check bot__agent__status first. Delegate with bot__agent__run, poll status, or stop with bot__agent__cancel. Never edit the board directly.'
     const mcpNote = [
       '> **MCP Tool Naming**: In `tools/list`, dots `.` in canonical ids are encoded as `__` (e.g. `studio.board.diagnose` → `studio__board__diagnose`). Legacy aliases like `studio_read_context` map to `studio__board__read_context`, `studio_add_layer` → `studio__regions__add`, `studio_add_text_layer` → `studio__regions__add_text`, `studio_set_prompt` → `studio__board__set_prompt`, `studio_set_sampler` → `studio__sampling__set`, `studio_generate` → `studio__runs__generate`.',
       '> **Creative guides**: Read mossstudio://skill/promptcraft for official prompt enhancement, mossstudio://skill/layout for layout design, or mossstudio://skill/full for both plus this tools workflow.',
@@ -269,6 +417,7 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
     return projected.skill.markdown.replace('# MossStudio Active Workbench Skill\n\n', `# MossStudio Active Workbench Skill\n\n${mcpNote}`)
   }
 
+  const appInfo = () => ({ appVersion: app?.getVersion?.() || '2.1.0', mossBotEnabled: getSettings().mossBotEnabled === true })
   const writeDiscovery = (url: string): void => {
     try {
       mkdirSync(dirname(discoveryPath), { recursive: true })
@@ -276,6 +425,7 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
       const payload = JSON.stringify(
         {
           protocol: 'mcp',
+          ...appInfo(),
           protocolVersion: MCP_PROTOCOL_VERSION,
           transport: 'streamable-http',
           url,
@@ -284,6 +434,7 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
           profile,
           ...(enabledPacks ? { enabledPacks } : {}),
           toolCount: projected.actions.length,
+          ...discovery(projected),
           skillDigest: projected.skill.digest,
           updatedAt: new Date().toISOString(),
         },
@@ -298,7 +449,8 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
     }
   }
 
-  async function handleRpc(raw: JsonRpcRequest, signal?: AbortSignal): Promise<{ status: number; body?: unknown }> {
+  async function handleRpc(raw: JsonRpcRequest, signal: AbortSignal, selected: ToolProfileId): Promise<{ status: number; body?: unknown }> {
+    const view = () => activeProjected(selected)
     const id = raw.id === undefined ? null : (raw.id as string | number | null)
     const method = typeof raw.method === 'string' ? raw.method : ''
     const params = raw.params && typeof raw.params === 'object' && !Array.isArray(raw.params) ? (raw.params as Record<string, unknown>) : {}
@@ -318,7 +470,7 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
 
     if (method === 'initialize') {
       const requested = typeof params.protocolVersion === 'string' ? params.protocolVersion : ''
-      const projected = activeProjected()
+      const projected = view()
       return {
         status: 200,
         body: rpcOk(id, {
@@ -330,21 +482,19 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
           },
           serverInfo: {
             name: 'mossstudio',
-            version: app?.getVersion?.() || '2.0.1',
+            version: appInfo().appVersion,
           },
           instructions: [
-            `MossStudio MCP server active (profile=${profile}, tools=${projected.actions.length}).`,
-            MCP_WORKFLOW_INSTRUCTIONS,
+            `MossStudio MCP server active (profile=${selected}, tools=${projected.actions.length}).`,
+            selected === 'bot-only' ? mcpSkillMarkdown(projected) : MCP_WORKFLOW_INSTRUCTIONS,
             projected.actions.some((action) => action.id === 'system.feedback.report_problem') ? MCP_PROBLEM_REPORT_INSTRUCTIONS : '',
-          ]
-            .filter(Boolean)
-            .join(' '),
+          ].join(' '),
         }),
       }
     }
 
     if (method === 'tools/list') {
-      const projected = activeProjected()
+      const projected = view()
       return {
         status: 200,
         body: rpcOk(id, {
@@ -354,6 +504,7 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
             description: `[${action.id}] ${action.description}`,
             inputSchema: action.input,
             annotations: mcpAnnotationsFor(action),
+            _meta: { group: action.packId === 'bot.agent' ? 'bot' : action.packId.split('.')[0] },
           })),
         }),
       }
@@ -373,7 +524,7 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
         params._meta && typeof params._meta === 'object' && !Array.isArray(params._meta) ? (params._meta as Record<string, unknown>) : {}
       const mode: AgentMode = profile === 'proposal-only' || meta.mode === 'advanced' ? 'advanced' : 'auto'
       // Only what tools/list offered can be called: the profile is a boundary, not a menu.
-      const allowed = new Set(activeProjected().actions.map((action) => action.id))
+      const allowed = new Set(view().actions.map((action) => action.id))
       const conversationId = typeof meta.conversationId === 'string' ? meta.conversationId : undefined
 
       if (canonicalOrAlias === 'system.guide.read' && args.profile === undefined) {
@@ -401,6 +552,7 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
                 type: 'text',
                 text: JSON.stringify({
                   topic,
+                  hints: ['Use only tools offered by tools/list.'],
                   profile: projected.profile,
                   actionCount: projected.actions.length,
                   ...projected.skill,
@@ -426,10 +578,8 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
         runInRenderer: options.runInRenderer,
       })
 
-      return {
-        status: 200,
-        body: rpcOk(id, formatToolCallResult(canonicalOrAlias, result)),
-      }
+      const handed = handoff(canonicalOrAlias, result, allowed, selected, toolCounts())
+      return { status: 200, body: rpcOk(id, formatToolCallResult(canonicalOrAlias, handed)) }
     }
 
     if (method === 'resources/list') {
@@ -443,7 +593,7 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
             {
               uri: MCP_RESOURCE_URIS.activeSkill,
               name: 'MossStudio Active Skill (SKILL.md)',
-              description: `Dynamically synthesized Markdown Skill matching the active Tool Profile (${profile}).`,
+              description: `Dynamically synthesized Markdown Skill matching the active Tool Profile (${selected}).`,
               mimeType: 'text/markdown',
             },
             {
@@ -471,7 +621,7 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
           : uri === MCP_RESOURCE_URIS.layout
             ? MOSS_LAYOUT_DESIGN_SKILL_MD
             : uri === MCP_RESOURCE_URIS.full
-              ? composeOfficialGuide(mcpSkillMarkdown())
+              ? composeOfficialGuide(mcpSkillMarkdown(view()))
               : undefined
       if (creative !== undefined)
         return { status: 200, body: rpcOk(id, { contents: [{ uri, mimeType: 'text/markdown', text: creative }] }) }
@@ -483,7 +633,7 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
               {
                 uri,
                 mimeType: 'text/markdown',
-                text: mcpSkillMarkdown(),
+                text: mcpSkillMarkdown(view()),
               },
             ],
           }),
@@ -494,7 +644,7 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
           name: 'system.context.get',
           arguments: {},
           source: 'external-agent',
-          allowed: new Set(activeProjected().actions.map((action) => action.id)),
+          allowed: new Set(view().actions.map((action) => action.id)),
           readOnly: true,
           runInRenderer: options.runInRenderer,
         })
@@ -513,7 +663,7 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
       }
       if (uri === MCP_RESOURCE_URIS.recentAudit) {
         // The trail is shown only to a profile that offers the tool that reads it.
-        if (!activeProjected().actions.some((action) => action.id === 'system.audit.recent'))
+        if (!view().actions.some((action) => action.id === 'system.audit.recent'))
           return { status: 200, body: rpcError(id, -32002, `Unknown MCP resource URI: ${uri}`) }
         const entries = await listCapabilityAudit({ limit: 50, source: 'external-agent' })
         return {
@@ -559,11 +709,11 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
       if (!['mossstudio-drawing-skill', 'mossstudio-prompt-enhancer'].includes(promptName)) {
         return { status: 200, body: rpcError(id, -32602, `Unknown prompt: ${promptName}`) }
       }
-      const projected = activeProjected()
+      const projected = view()
       const promptText =
         promptName === 'mossstudio-prompt-enhancer'
           ? [MOSS_PROMPTCRAFT_SKILL_MD, MOSS_LAYOUT_DESIGN_SKILL_MD].join('\n\n')
-          : composeOfficialGuide(mcpSkillMarkdown(), 'all')
+          : composeOfficialGuide(mcpSkillMarkdown(projected), 'all')
       return {
         status: 200,
         body: rpcOk(id, {
@@ -590,7 +740,7 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
   let listeningPort = 0
   const server: Server = createServer((req, res) => {
     void (async () => {
-      const path = new URL(req.url ?? '/', 'http://127.0.0.1').pathname
+      const { pathname: path, searchParams } = new URL(req.url ?? '/', 'http://127.0.0.1')
 
       // A web page can reach a loopback port: browsers send Origin, MCP clients do not, and a rebound name fails the Host check.
       if (req.headers.origin !== undefined || !isLoopbackHost(req.headers.host, listeningPort)) {
@@ -608,14 +758,22 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
         return
       }
 
+      const requested = searchParams.getAll('profile')
+      if (requested.length > 1 || (requested.length && requested[0] !== 'bot-only' && requested[0] !== profile)) {
+        sendJson(res, 400, { error: `Invalid profile "${requested.join(', ')}". Select the active profile "${profile}" or "bot-only".` })
+        return
+      }
+      const selected: ToolProfileId = requested[0] === 'bot-only' ? 'bot-only' : profile
       if (req.method === 'GET' && path === '/health') {
-        const projected = activeProjected()
+        const projected = activeProjected(selected)
         sendJson(res, 200, {
           ok: true,
           protocol: 'mcp',
+          ...appInfo(),
           protocolVersion: MCP_PROTOCOL_VERSION,
-          profile,
+          profile: selected,
           toolCount: projected.actions.length,
+          ...discovery(projected),
           skillDigest: projected.skill.digest,
         })
         return
@@ -642,14 +800,17 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
       try {
         body = await readJsonBody(req)
       } catch (error) {
-        sendJson(res, 400, rpcError(null, -32700, error instanceof Error ? error.message : 'Invalid JSON'))
+        const tooLarge = error instanceof Error && 'code' in error && error.code === 'E_BODY_TOO_LARGE'
+        if (tooLarge && error instanceof Error) {
+          sendJson(res, 413, rpcError(null, -32600, error.message, structuredToolError('E_BODY_TOO_LARGE', error.message)))
+        } else sendJson(res, 400, rpcError(null, -32700, 'Invalid JSON'))
         return
       }
 
       if (Array.isArray(body)) {
         const responses: unknown[] = []
         for (const item of body) {
-          const outcome = await handleRpc(item as JsonRpcRequest, gone.signal)
+          const outcome = await handleRpc(item as JsonRpcRequest, gone.signal, selected)
           if (outcome.body !== undefined) responses.push(outcome.body)
         }
         if (responses.length === 0) {
@@ -661,7 +822,7 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
         return
       }
 
-      const outcome = await handleRpc(body as JsonRpcRequest, gone.signal)
+      const outcome = await handleRpc(body as JsonRpcRequest, gone.signal, selected)
       if (outcome.body === undefined) {
         res.writeHead(outcome.status)
         res.end()
@@ -709,6 +870,9 @@ export async function createMcpServer(options: McpServerOptions = {}): Promise<M
     port: address.port,
     discoveryPath,
     getState,
+    refreshDiscovery() {
+      if (!stopped) writeDiscovery(url)
+    },
     setProfile(nextProfile: ToolProfileId, nextPacks?: readonly CapabilityId[]): McpServerState {
       profile = nextProfile
       enabledPacks = nextPacks
@@ -745,7 +909,8 @@ export async function stopMcpServer(): Promise<void> {
   if (!activeServer) return
   const current = activeServer
   activeServer = null
-  await current.stop()
+  const { stopDelegations } = await import('../mossBot/protocolDelegate')
+  await Promise.all([current.stop(), stopDelegations()])
 }
 
 export function getActiveMcpServer(): McpServerInstance | null {

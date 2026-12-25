@@ -10,7 +10,9 @@ import {
   type CapabilityId,
 } from '@shared/capabilities'
 import { writeFileAtomic } from '../lib/atomicWrite'
+import { emit } from '../lib/events'
 import { paths } from '../lib/paths'
+import { Events } from '@shared/channels'
 import type { ManagedHost, Settings } from '@shared/types'
 import { remoteEngineInfo } from '../services/engines'
 import { mergeLoraMeta } from '../services/loraProfiles'
@@ -86,6 +88,7 @@ function typed<Id extends keyof AppArgsMap>(
 export function capabilityFlags(settings: Settings, source?: CapabilityCallSource): Record<string, boolean> {
   const imageEditCallerOn = source === 'moss-bot' ? settings.mossBotEnabled === true : settings.externalAgentsEnabled === true
   return {
+    mossBotDelegateEnabled: source !== 'moss-bot' && settings.mossBotEnabled === true && settings.externalAgentsEnabled === true,
     externalImageEditEnabled: imageEditCallerOn && settings.externalImageEditEnabled === true,
     gbcEnabled: settings.gbcEnabled === true,
     trainingEnabled: settings.trainingEnabled === true,
@@ -120,8 +123,19 @@ async function remoteWorkerProfile(hostId: string) {
   return connectWorkerHost(host)
 }
 
+function delegate(action: 'bot.agent.status' | 'bot.agent.run' | 'bot.agent.cancel'): MainCapabilityHandler {
+  return async (args, context) => {
+    if (context.source === 'moss-bot') throw codedError('E_BOT_RECURSION', 'Moss Bot 不能委派自己')
+    const { handleDelegation } = await import('../mossBot/protocolDelegate')
+    return handleDelegation(action, args, context.signal)
+  }
+}
+
 export function createBuiltinMainHandlers(): Record<string, MainCapabilityHandler> {
   return {
+    'bot.agent.status': delegate('bot.agent.status'),
+    'bot.agent.run': delegate('bot.agent.run'),
+    'bot.agent.cancel': delegate('bot.agent.cancel'),
     'image.edit.run': ({ destination: _destination, sourceStamp, ...args }, { signal, source }) =>
       runImageEdit(schemas.imageEditRun.parse(args), { sourceStamp: String(sourceStamp), signal, source }),
     // ---- remote.hosts ----
@@ -134,9 +148,14 @@ export function createBuiltinMainHandlers(): Record<string, MainCapabilityHandle
       const settings = getSettings()
       const host = getTrainingHost(settings, hostId)
       if (!host || host.kind !== 'ssh') throw new Error('请选择远程主机')
-      const checked = await testTrainingHost(settings, hostId)
-      invalidateCatalog()
-      const managed = listManagedHosts(settings).find((item) => item.id === hostId)
+      let checked
+      try {
+        checked = await testTrainingHost(settings, hostId)
+      } finally {
+        invalidateCatalog()
+        emit(Events.hostsChanged, { id: hostId })
+      }
+      const managed = listManagedHosts(getSettings()).find((item) => item.id === hostId)
       if (!managed) throw new Error('远程主机不存在')
       return publicRemoteHost({ ...managed, status: checked.status })
     }),

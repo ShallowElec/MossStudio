@@ -86,12 +86,14 @@ import {
 } from './fixtures'
 import { scenario, type MockBackendState, type ScenarioName } from './scenarios'
 import { addInstallHandlers } from './install'
+import { addMossBotHandlers } from './mossBot'
 import { addTrainingHandlers } from './training'
 import { addModelImportHandlers, finishModelImport } from './modelImport'
 
 export * from './fixtures'
 export * from './scenarios'
 export * from './install'
+export * from './mossBot'
 export * from './training'
 export * from './modelImport'
 
@@ -340,14 +342,14 @@ function defaultHandlers(): Map<string, Handler> {
   )
   h.set(
     Ipc.agentHubApprovals,
-    external((_, { state }) => state.agents.approvals),
+    external((_, { state }) => state.agents.approvals.filter((item) => item.source !== 'moss-bot')),
   )
   h.set(
     Ipc.agentHubResolveApproval,
     external((payload, { state, emit }) => {
       const { id } = p<{ id: string }>(payload)
       const before = state.agents.approvals.length
-      state.agents.approvals = state.agents.approvals.filter((item) => item.id !== id)
+      state.agents.approvals = state.agents.approvals.filter((item) => !(item.id === id && item.source !== 'moss-bot'))
       approvalsChanged(state, emit)
       return state.agents.approvals.length < before
     }),
@@ -475,7 +477,12 @@ function defaultHandlers(): Map<string, Handler> {
   }
   h.set(
     Ipc.mcpInfo,
-    external((payload) => ({ ...mcpState, token: p<{ includeToken?: boolean }>(payload).includeToken ? 'fixture-token' : null })),
+    external((payload, { state }) => ({
+      ...mcpState,
+      toolCount: mcpState.toolCount + (state.settings.mossBotEnabled ? 3 : 0),
+      packCount: mcpState.packCount + (state.settings.mossBotEnabled ? 1 : 0),
+      token: p<{ includeToken?: boolean }>(payload).includeToken ? 'fixture-token' : null,
+    })),
   )
   h.set(
     Ipc.mcpSetProfile,
@@ -1463,6 +1470,10 @@ function defaultHandlers(): Map<string, Handler> {
     (code, message) => new MockIpcError(code, message),
   )
   addTrainingHandlers(
+    (channel, handler) => h.set(channel, handler),
+    (code, message) => new MockIpcError(code, message),
+  )
+  addMossBotHandlers(
     (channel, handler) => h.set(channel, handler),
     (code, message) => new MockIpcError(code, message),
   )
