@@ -246,6 +246,27 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
   }, [shown, settings?.externalImageEditEnabled])
   const selected = project.selectedCanvas
 
+  const [mossApiConfigured, setMossApiConfigured] = useState<boolean | null>(null)
+  const [mossApiStatusError, setMossApiStatusError] = useState<string | null>(null)
+  useEffect(() => {
+    if (!shown) return
+    let active = true
+    void call<{ hasKey: boolean }>(Ipc.modelApiMossStatus)
+      .then(({ hasKey }) => {
+        if (!active) return
+        setMossApiConfigured(hasKey)
+        setMossApiStatusError(null)
+      })
+      .catch((error: unknown) => {
+        if (!active) return
+        setMossApiConfigured(null)
+        setMossApiStatusError(error instanceof Error ? error.message : String(error))
+      })
+    return () => {
+      active = false
+    }
+  }, [shown])
+
   const [savedBundleId, setPreferredBundleId] = useState<string | null>(() => readStorage(BUNDLE_KEY))
   const preferredBundleId = savedBundleId ?? settings?.onboardingModelId ?? null
   const [gpuInventory, setGpuInventory] = useState<GpuInventorySnapshot | null>(null)
@@ -557,7 +578,7 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
   const selectedGoing = Boolean(selectedFilm?.runs.some((item) => ACTIVE_JOB_STATES.has(item.jobState ?? '')))
   const selectedQueued = selectedFilm?.queued.length ?? 0
   const selectedFull = selectedQueued >= MAX_QUEUED_RUNS
-  const { generate } = useGenerate({
+  const { generate, generateMossApi } = useGenerate({
     project,
     catalog: effectiveCatalog,
     preferredBundleId,
@@ -1336,6 +1357,12 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
   const viewerCanvas = viewer ? (project.canvases.find((canvas) => canvas.id === viewer.canvasId) ?? null) : null
   const viewerJob = viewerCanvas?.jobId ? jobs.find((job) => job.id === viewerCanvas.jobId) : undefined
   const botCabinOpen = botActive && Boolean(botWorkspace) && !gbcOpen
+  const botSidebarTitle =
+    botWorkspace?.leftTitle && botWorkspace.leftTitle !== '窗口详情'
+      ? botWorkspace.leftTitle
+      : project.selectedCanvas
+        ? '画面设置'
+        : 'Bot 工作区'
   const [cabinAnimating, setCabinAnimating] = useState(false)
   const [prevCabinOpen, setPrevCabinOpen] = useState(botCabinOpen)
   if (botCabinOpen !== prevCabinOpen) {
@@ -1428,7 +1455,7 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
                 ) : (
                   <PanelLeftClose className="size-3.5" aria-hidden="true" strokeWidth={1.6} />
                 )}
-                窗口详情
+                {project.selectedCanvas ? '画面设置' : 'Bot 工作区'}
               </Button>
             </>
           ) : null}
@@ -1447,9 +1474,9 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
           <div data-bot-left-header className="flex shrink-0 items-center justify-between bg-well px-3 py-2">
             <span className="inline-flex items-center gap-1.5 text-caption font-medium text-ink">
               <span className="size-1.5 rounded-full bg-accent" aria-hidden="true" />
-              {botWorkspace?.leftTitle ?? '窗口详情'} · 与 Bot 同步
+              {botSidebarTitle} · 与 Bot 同步
             </span>
-            <IconButton label="收起窗口详情" className="size-7 text-ink" onClick={() => setLeftMode({ kind: 'closed' })}>
+            <IconButton label={`收起${botSidebarTitle}`} className="size-7 text-ink" onClick={() => setLeftMode({ kind: 'closed' })}>
               <PanelLeftClose className="size-3.5" strokeWidth={1.6} />
             </IconButton>
           </div>
@@ -1460,7 +1487,6 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
           <div className="flex min-h-0 flex-1 flex-col">
             <ParamsPanel
               canvas={selected}
-              regionCount={selected?.layers.length ?? 0}
               catalog={catalog}
               bundle={bundle}
               workerModels={
@@ -1510,6 +1536,11 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
               }}
               onOpenAdapters={() => setAdapterPickerOpen(true)}
               onGenerate={runPrimary}
+              mossApiConfigured={mossApiConfigured}
+              mossApiStatusError={mossApiStatusError}
+              onGenerateMossApi={(model, promptEnhance) => {
+                void generateMossApi(model, promptEnhance)
+              }}
               onCopyAsLayout={() => {
                 if (selected) project.addCanvas(selected)
               }}
@@ -1542,7 +1573,7 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
           const cardEl = target.closest<HTMLElement>('[data-canvas-card]')
           if (cardEl?.dataset.canvasCard) {
             const frameId = cardEl.dataset.canvasCard
-            setLeftMode((prev) => ({ kind: 'frame', frameId, pinned: prev.kind === 'closed' ? false : prev.pinned }))
+            setLeftMode((prev) => (prev.kind === 'frame' ? { ...prev, frameId } : prev))
           }
         }}
         className={cn('relative min-w-120 flex-1 overflow-clip', botActive && 'studio-notebook-page my-2.5 ml-3 rounded-l-2xl')}
@@ -1597,7 +1628,7 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
           onSelectRegion={setSelectedRegionId}
           onSelectCanvas={(id) => {
             if (botActive) {
-              setLeftMode((prev) => ({ kind: 'frame', frameId: id, pinned: prev.kind === 'closed' ? false : prev.pinned }))
+              setLeftMode((prev) => (prev.kind === 'frame' ? { ...prev, frameId: id } : prev))
             }
             project.select(id)
           }}

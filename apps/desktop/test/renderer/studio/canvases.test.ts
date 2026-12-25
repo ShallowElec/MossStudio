@@ -8,6 +8,7 @@ import {
   copyAsLayout,
   createLayoutCanvas,
   defaultSettings,
+  duplicateLayer,
   editLayer,
   matchAdapterPath,
   moveBox,
@@ -15,6 +16,7 @@ import {
   regionsAtPoint,
   regionFromDrag,
   reorderLayers,
+  reorderLayersFromInspector,
   resizeBox,
   resizeCanvas,
   resizeFrom,
@@ -159,6 +161,40 @@ describe('studio/canvases regions', () => {
     const items = [layer({ id: 'a' }), layer({ id: 'b' }), layer({ id: 'c' })]
     expect(reorderLayers(items, 'c', 'a').map((item) => item.id)).toEqual(['c', 'a', 'b'])
     expect(reorderLayers(items, 'a', 'missing').map((item) => item.id)).toEqual(['a', 'b', 'c'])
+  })
+
+  it('reorders the inspector top-to-bottom without changing bottom-to-top canvas storage', () => {
+    const items = [layer({ id: 'bottom' }), layer({ id: 'middle' }), layer({ id: 'top' })]
+    expect(reorderLayersFromInspector(items, 'top', 'middle').map((item) => item.id)).toEqual(['bottom', 'top', 'middle'])
+  })
+
+  it('duplicates a layer above its source with an editable copy, preserving text layers', () => {
+    const source = layer({
+      id: 'text',
+      kind: 'text',
+      caption: '白色标题',
+      text: '早上好',
+      bbox: [100, 100, 300, 240],
+      visible: false,
+      locked: true,
+    })
+    const copy = duplicateLayer(canvas({ width: 1024, height: 1024, layers: [source] }), source.id)
+    expect(copy).toMatchObject({
+      kind: 'text',
+      caption: '白色标题',
+      text: '早上好',
+      bbox: [120, 120, 320, 260],
+      visible: true,
+      locked: false,
+    })
+    expect(copy?.id).not.toBe(source.id)
+    expect(duplicateLayer(canvas(), 'missing')).toBeNull()
+
+    const edgeCopy = duplicateLayer(
+      canvas({ width: 1024, height: 1024, layers: [layer({ id: 'edge', bbox: [904, 904, 1024, 1024] })] }),
+      'edge',
+    )
+    expect(edgeCopy?.bbox).toEqual([884, 884, 1004, 1004])
   })
 
   it('pulls regions back inside when the picture shrinks', () => {

@@ -4,6 +4,7 @@ import { Notice } from '../../components/common/Notice'
 import { LoraTriggerBar } from '../../components/studio/LoraTriggerBar'
 import { findLoraProfile, mergeEntryLoraProfile, useLoraProfiles } from '../../components/studio/loraProfilesClient'
 import { isSharedModelId } from '@shared/sharedModels'
+import { isMossImageModelId, MOSS_IMAGE_MODELS, type MossImageModelId } from '@shared/mossApi'
 import type { RemoteWorkerModelItem } from '@shared/remoteWorker'
 import type { AdapterEntry, Catalog, GpuInventorySnapshot, ManagedHost, ProjectCanvas, Settings } from '@shared/types'
 import {
@@ -28,6 +29,8 @@ import {
   Segmented,
   Select,
   Spinner,
+  Switch,
+  Tabs,
   Textarea,
   cn,
   useCopyText,
@@ -147,7 +150,6 @@ function StepsSlider({ steps, onChange }: { steps: number; onChange: (steps: num
 
 export interface ParamsPanelProps {
   canvas: ProjectCanvas | null
-  regionCount: number
   catalog: Catalog | null
   bundle: BundleChoice
   /** Real models detected on the Worker host picked as 运行位置; null/absent for this computer and SSH hosts. */
@@ -181,12 +183,15 @@ export interface ParamsPanelProps {
   onPickBundle: (id: string) => void
   onOpenAdapters: () => void
   onGenerate: () => void
+  mossApiConfigured?: boolean | null
+  mossApiStatusError?: string | null
+  onGenerateMossApi?: (model: MossImageModelId, promptEnhance: boolean) => void
   onCopyAsLayout: () => void
   onAddCanvas: () => void
   onNavigate: (to: string) => void
   /** Pictures, engine features and pick mode for the 输入 and sampling sections. */
   inputs?: InputsWiring
-  /** The selected 画面's regions (shown when it has any). */
+  /** The selected 画面's prompt-layer panel, including its empty state. */
   regions?: React.ReactNode
   /** For a picture card: make a new canvas that starts from it. */
   onUseAsStart?: (imageCanvasId: string) => void
@@ -216,7 +221,6 @@ export function ParamsPanel(props: ParamsPanelProps): React.JSX.Element {
 
 function CanvasParams({
   canvas,
-  regionCount,
   catalog,
   bundle,
   workerModels,
@@ -237,6 +241,9 @@ function CanvasParams({
   onPickBundle,
   onOpenAdapters,
   onGenerate,
+  mossApiConfigured,
+  mossApiStatusError,
+  onGenerateMossApi,
   onCopyAsLayout,
   onNavigate,
   inputs,
@@ -245,9 +252,11 @@ function CanvasParams({
   const copyText = useCopyText()
   const openUpdate = useApp((state) => state.setUpdatePopoverOpen)
   const readOnly = canvas.kind === 'result'
+  const [workflowStep, setWorkflowStep] = useState<'content' | 'generation'>('content')
   const [customSize, setCustomSize] = useState<{ aspect: ImageSize; mp?: MegapixelTier } | null>(null)
-  const [settingsOpen, setSettingsOpen] = useState(false)
   const [promptOpen, setPromptOpen] = useState(false)
+  const [mossModel, setMossModel] = useState<MossImageModelId>('moss-image-sft-1.0')
+  const [mossPromptEnhance, setMossPromptEnhance] = useState(false)
   const preset = sizeChoiceFor(canvas.width, canvas.height)
   const sizePreset: SizePresetId = customSize ? 'custom' : (preset?.id ?? 'custom')
   const aspect = sizePreset === 'custom' ? (customSize?.aspect ?? canvas) : sizePreset
@@ -267,7 +276,10 @@ function CanvasParams({
   const description = canvasDescription(canvas)
   const seedLocked = isSeedLocked(canvas)
 
-  useEffect(() => setCustomSize(null), [canvas.id])
+  useEffect(() => {
+    setCustomSize(null)
+    setWorkflowStep('content')
+  }, [canvas.id])
 
   const engineReadiness = useApp((state) => state.engineReadiness)
   const defaultGpu =
@@ -356,7 +368,7 @@ function CanvasParams({
     <div className="flex h-full min-h-0 flex-col">
       <div className="studio-scroll min-h-0 flex-1 overflow-x-hidden overflow-y-auto pl-5 pr-3.5 pb-4 pt-5">
         {readOnly ? <Notice className="mb-5">参数已固定，复制成新画面后可改</Notice> : null}
-        <fieldset disabled={readOnly} className="flex min-w-0 flex-col gap-6">
+        <fieldset disabled={readOnly}>
           <section className="flex flex-col gap-2.5">
             {/* What the model is finally sent sits next to the description it is built from. */}
             <FieldLabel
@@ -378,34 +390,47 @@ function CanvasParams({
               className="h-[116px] resize-none"
             />
           </section>
+        </fieldset>
 
-          {regionCount > 0 && regions ? regions : null}
+        <div className="mt-5 flex flex-col gap-3">
+          <button
+            type="button"
+            data-settings-summary
+            aria-expanded={workflowStep === 'generation'}
+            onClick={() => setWorkflowStep('generation')}
+            className="flex min-h-10 items-center justify-between gap-2 rounded-lg bg-well px-3 text-ui text-ink transition-colors hover:bg-well-strong"
+          >
+            <span className="tabular flex min-w-0 items-center gap-3 overflow-hidden">{summary}</span>
+            <ChevronDown
+              className={cn('size-4 shrink-0 text-ink-2 transition-transform', workflowStep === 'generation' && 'rotate-180')}
+              aria-hidden="true"
+              strokeWidth={1.6}
+            />
+          </button>
+          <Tabs
+            label="画面工作流"
+            value={workflowStep}
+            onChange={setWorkflowStep}
+            options={[
+              { value: 'content', label: '创作内容' },
+              { value: 'generation', label: '生成设置' },
+            ]}
+            className="grid grid-cols-2 rounded-lg bg-well p-1"
+          />
+        </div>
 
-          {/* A 放大's one input, its 原图, is wired on the board. */}
-          {inputs && !readOnly && !canvas.upscale ? (
-            <InputsSection canvas={canvas} onChange={onChange} wiring={inputs} blockers={blockers} />
-          ) : null}
-
-          {/* Model, size and LoRA fold into one line; it opens to change them. A change
-              applies to the runs asked for after it: queued runs keep what they were sent
-              with. */}
-          <div className="flex min-w-0 flex-col gap-6">
-            <button
-              type="button"
-              data-settings-summary
-              aria-expanded={settingsOpen}
-              onClick={() => setSettingsOpen((open) => !open)}
-              className="flex h-9 items-center justify-between gap-2 rounded-md bg-well px-3 text-ui text-ink transition-colors hover:bg-well-strong"
-            >
-              <span className="tabular flex min-w-0 items-center gap-3 overflow-hidden">{summary}</span>
-              <ChevronDown
-                className={cn('size-4 shrink-0 text-ink-2 transition-transform', settingsOpen && 'rotate-180')}
-                aria-hidden="true"
-                strokeWidth={1.6}
-              />
-            </button>
-            {settingsOpen ? (
-              <>
+        <fieldset disabled={readOnly} className="mt-5 flex min-w-0 flex-col gap-6">
+          {workflowStep === 'content' ? (
+            <>
+              {regions}
+              {/* A 放大 uses its original image as its only input. */}
+              {inputs && !readOnly && !canvas.upscale ? (
+                <InputsSection canvas={canvas} onChange={onChange} wiring={inputs} blockers={blockers} />
+              ) : null}
+            </>
+          ) : (
+            <>
+              <div className="flex min-w-0 flex-col gap-6">
                 <section className="flex flex-col gap-2.5">
                   <FieldLabel
                     htmlFor="studio-model"
@@ -553,145 +578,180 @@ function CanvasParams({
                     ) : null}
                   </section>
                 )}
-              </>
-            ) : null}
+              </div>
 
-            <section className="flex flex-col gap-2.5">
-              <FieldLabel htmlFor="studio-steps" value={qualityLabel(canvas.steps)}>
-                质量
-              </FieldLabel>
-              <StepsSlider
-                steps={canvas.steps}
-                onChange={(steps) => {
-                  const matched = QUALITY_PRESETS.find((preset) => preset.steps === steps)
-                  onChange((current) => ({ ...current, steps, ...(matched ? { cfg: matched.cfg } : {}) }))
-                }}
-              />
-              <Segmented<QualityId | 'custom'>
-                block
-                label="质量"
-                value={quality}
-                onChange={(value) => {
-                  if (value === 'custom') return
-                  const preset = qualityPreset(value)
-                  onChange((current) => ({ ...current, steps: preset.steps, cfg: preset.cfg }))
-                }}
-                options={QUALITY_PRESETS.map((preset) => ({ value: preset.id, label: preset.label, hint: preset.hint }))}
-              />
-            </section>
+              <section className="flex flex-col gap-2.5">
+                <FieldLabel htmlFor="studio-steps" value={qualityLabel(canvas.steps)}>
+                  质量
+                </FieldLabel>
+                <StepsSlider
+                  steps={canvas.steps}
+                  onChange={(steps) => {
+                    const matched = QUALITY_PRESETS.find((preset) => preset.steps === steps)
+                    onChange((current) => ({ ...current, steps, ...(matched ? { cfg: matched.cfg } : {}) }))
+                  }}
+                />
+                <Segmented<QualityId | 'custom'>
+                  block
+                  label="质量"
+                  value={quality}
+                  onChange={(value) => {
+                    if (value === 'custom') return
+                    const preset = qualityPreset(value)
+                    onChange((current) => ({ ...current, steps: preset.steps, cfg: preset.cfg }))
+                  }}
+                  options={QUALITY_PRESETS.map((preset) => ({ value: preset.id, label: preset.label, hint: preset.hint }))}
+                />
+              </section>
 
-            <Advanced dense title="高级设置" summary={advancedSummary} className="-mx-3.5">
-              <div className="flex flex-col gap-5 px-3.5 pb-2 pt-2">
-                <section className="flex flex-col gap-2">
-                  <FieldLabel htmlFor="studio-seed">种子</FieldLabel>
-                  <div className="flex items-center gap-1.5">
-                    <Input
-                      id="studio-seed"
-                      inputMode="numeric"
-                      className="tabular"
-                      value={seedLocked ? String(canvas.seed) : ''}
-                      placeholder={canvas.seed ? `随机 · 上次 ${canvas.seed}` : '随机'}
-                      onChange={(event) => {
-                        const seed = parseSeed(event.target.value)
-                        if (event.target.value.trim() === '') onChange((current) => ({ ...current, seedLocked: false }))
-                        else if (seed !== null) onChange((current) => ({ ...current, seed, seedLocked: true }))
-                      }}
-                    />
-                    <IconButton
-                      label={seedLocked ? '解锁种子（每次随机）' : '锁定种子（保持不变）'}
-                      aria-pressed={seedLocked}
-                      className={cn(seedLocked && 'bg-well-strong text-ink')}
-                      onClick={() => onChange((current) => ({ ...current, seedLocked: !isSeedLocked(current) }))}
-                    >
-                      {seedLocked ? <Lock className="size-4" strokeWidth={1.6} /> : <LockOpen className="size-4" strokeWidth={1.6} />}
-                    </IconButton>
-                  </div>
-                </section>
-
-                <section className="flex flex-col gap-2">
-                  <SliderField
-                    id="studio-cfg"
-                    label="CFG"
-                    min={0}
-                    max={10}
-                    step={0.5}
-                    value={canvas.cfg}
-                    format={(value) => String(value)}
-                    onChange={(cfg) => onChange((current) => ({ ...current, cfg }))}
-                  />
-                </section>
-
-                <section className="flex flex-col gap-2">
-                  <FieldLabel htmlFor="studio-negative">不想出现的内容</FieldLabel>
-                  <Textarea
-                    id="studio-negative"
-                    value={canvas.negative}
-                    onChange={(event) => onChange((current) => ({ ...current, negative: event.target.value }))}
-                    className="min-h-[64px] resize-none"
-                    rows={2}
-                  />
-                </section>
-
-                {inputs ? <SamplingSection canvas={canvas} features={inputs.features} worker={inputs.worker} onChange={onChange} /> : null}
-
-                {remoteEnabled ? (
+              <Advanced dense title="高级设置" summary={advancedSummary} className="-mx-3.5">
+                <div className="flex flex-col gap-5 px-3.5 pb-2 pt-2">
                   <section className="flex flex-col gap-2">
-                    <FieldLabel htmlFor="studio-location">运行位置</FieldLabel>
-                    <Select id="studio-location" value={remoteHost?.id ?? ''} onChange={(event) => onRemoteHostChange(event.target.value)}>
-                      <option value="">这台电脑</option>
-                      {hosts.map((host) => (
-                        <option key={host.id} value={host.id}>
-                          {host.status === 'error' ? `${host.name}（连接不上）` : host.name}
-                        </option>
-                      ))}
-                    </Select>
-                  </section>
-                ) : null}
-
-                {remoteHost ? (
-                  remoteHost.devices.length ? (
-                    <section className="flex flex-col gap-2">
-                      <FieldLabel htmlFor="studio-remote-gpu">显卡</FieldLabel>
-                      <Select
-                        id="studio-remote-gpu"
-                        value={canvas.deviceId ?? ''}
-                        onChange={(event) => onChange((current) => ({ ...current, deviceId: event.target.value || undefined }))}
+                    <FieldLabel htmlFor="studio-seed">种子</FieldLabel>
+                    <div className="flex items-center gap-1.5">
+                      <Input
+                        id="studio-seed"
+                        inputMode="numeric"
+                        className="tabular"
+                        value={seedLocked ? String(canvas.seed) : ''}
+                        placeholder={canvas.seed ? `随机 · 上次 ${canvas.seed}` : '随机'}
+                        onChange={(event) => {
+                          const seed = parseSeed(event.target.value)
+                          if (event.target.value.trim() === '') onChange((current) => ({ ...current, seedLocked: false }))
+                          else if (seed !== null) onChange((current) => ({ ...current, seed, seedLocked: true }))
+                        }}
+                      />
+                      <IconButton
+                        label={seedLocked ? '解锁种子（每次随机）' : '锁定种子（保持不变）'}
+                        aria-pressed={seedLocked}
+                        className={cn(seedLocked && 'bg-well-strong text-ink')}
+                        onClick={() => onChange((current) => ({ ...current, seedLocked: !isSeedLocked(current) }))}
                       >
-                        <option value="">自动选择</option>
-                        {remoteHost.devices.map((device) => (
-                          <option key={device.id} value={device.id}>
-                            {device.name}
+                        {seedLocked ? <Lock className="size-4" strokeWidth={1.6} /> : <LockOpen className="size-4" strokeWidth={1.6} />}
+                      </IconButton>
+                    </div>
+                  </section>
+
+                  <section className="flex flex-col gap-2">
+                    <SliderField
+                      id="studio-cfg"
+                      label="CFG"
+                      min={0}
+                      max={10}
+                      step={0.5}
+                      value={canvas.cfg}
+                      format={(value) => String(value)}
+                      onChange={(cfg) => onChange((current) => ({ ...current, cfg }))}
+                    />
+                  </section>
+
+                  <section className="flex flex-col gap-2">
+                    <FieldLabel htmlFor="studio-negative">不想出现的内容</FieldLabel>
+                    <Textarea
+                      id="studio-negative"
+                      value={canvas.negative}
+                      onChange={(event) => onChange((current) => ({ ...current, negative: event.target.value }))}
+                      className="min-h-[64px] resize-none"
+                      rows={2}
+                    />
+                  </section>
+
+                  {inputs ? (
+                    <SamplingSection canvas={canvas} features={inputs.features} worker={inputs.worker} onChange={onChange} />
+                  ) : null}
+
+                  {remoteEnabled ? (
+                    <section className="flex flex-col gap-2">
+                      <FieldLabel htmlFor="studio-location">运行位置</FieldLabel>
+                      <Select
+                        id="studio-location"
+                        value={remoteHost?.id ?? ''}
+                        onChange={(event) => onRemoteHostChange(event.target.value)}
+                      >
+                        <option value="">这台电脑</option>
+                        {hosts.map((host) => (
+                          <option key={host.id} value={host.id}>
+                            {host.status === 'error' ? `${host.name}（连接不上）` : host.name}
                           </option>
                         ))}
                       </Select>
                     </section>
-                  ) : null
-                ) : (
-                  <section className="flex flex-col gap-2">
-                    <FieldLabel htmlFor="studio-gpu">显卡</FieldLabel>
-                    <Select
-                      id="studio-gpu"
-                      value={canvas.deviceUuid ?? ''}
-                      onChange={(event) => onChange((current) => ({ ...current, deviceUuid: event.target.value || undefined }))}
-                    >
-                      <option value="">{followDefaultLabel(defaultGpu, engineReadiness)}</option>
-                      {boundMissing ? (
-                        <option value={canvas.deviceUuid} disabled>
-                          之前选的显卡现在找不到
-                        </option>
-                      ) : null}
-                      {(gpuInventory?.devices ?? []).map((device) => (
-                        <option key={device.uuid} value={device.uuid}>
-                          {gpuPickerLabel(device, engineReadiness)}
-                        </option>
-                      ))}
-                    </Select>
-                    {boundMissing ? <Notice tone="warn">之前选的显卡现在找不到，生成前请换一个或改回默认。</Notice> : null}
-                  </section>
-                )}
+                  ) : null}
+
+                  {remoteHost ? (
+                    remoteHost.devices.length ? (
+                      <section className="flex flex-col gap-2">
+                        <FieldLabel htmlFor="studio-remote-gpu">显卡</FieldLabel>
+                        <Select
+                          id="studio-remote-gpu"
+                          value={canvas.deviceId ?? ''}
+                          onChange={(event) => onChange((current) => ({ ...current, deviceId: event.target.value || undefined }))}
+                        >
+                          <option value="">自动选择</option>
+                          {remoteHost.devices.map((device) => (
+                            <option key={device.id} value={device.id}>
+                              {device.name}
+                            </option>
+                          ))}
+                        </Select>
+                      </section>
+                    ) : null
+                  ) : (
+                    <section className="flex flex-col gap-2">
+                      <FieldLabel htmlFor="studio-gpu">显卡</FieldLabel>
+                      <Select
+                        id="studio-gpu"
+                        value={canvas.deviceUuid ?? ''}
+                        onChange={(event) => onChange((current) => ({ ...current, deviceUuid: event.target.value || undefined }))}
+                      >
+                        <option value="">{followDefaultLabel(defaultGpu, engineReadiness)}</option>
+                        {boundMissing ? (
+                          <option value={canvas.deviceUuid} disabled>
+                            之前选的显卡现在找不到
+                          </option>
+                        ) : null}
+                        {(gpuInventory?.devices ?? []).map((device) => (
+                          <option key={device.uuid} value={device.uuid}>
+                            {gpuPickerLabel(device, engineReadiness)}
+                          </option>
+                        ))}
+                      </Select>
+                      {boundMissing ? <Notice tone="warn">之前选的显卡现在找不到，生成前请换一个或改回默认。</Notice> : null}
+                    </section>
+                  )}
+                </div>
+              </Advanced>
+            </>
+          )}
+          {!readOnly && onGenerateMossApi ? (
+            <Advanced summary="MOSS Image API 设置">
+              <div className="flex flex-col gap-4">
+                <section className="flex flex-col gap-2">
+                  <FieldLabel htmlFor="studio-moss-image-model">MOSS Image 模型</FieldLabel>
+                  <Select
+                    id="studio-moss-image-model"
+                    value={mossModel}
+                    onChange={(event) => {
+                      if (isMossImageModelId(event.target.value)) setMossModel(event.target.value)
+                    }}
+                  >
+                    {MOSS_IMAGE_MODELS.map((model) => (
+                      <option key={model.id} value={model.id}>
+                        {model.name}
+                      </option>
+                    ))}
+                  </Select>
+                </section>
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-control text-ink">提示词增强</span>
+                  <Switch aria-label="MOSS Image 提示词增强" checked={mossPromptEnhance} onCheckedChange={setMossPromptEnhance} />
+                </div>
+                <p className="text-caption text-ink-2">
+                  MOSS API 按平台规则计费。停止本地等待不一定能中止服务端处理或费用；以平台用量记录为准。
+                </p>
               </div>
             </Advanced>
-          </div>
+          ) : null}
         </fieldset>
       </div>
 
@@ -758,6 +818,30 @@ function CanvasParams({
                 </>
               )}
             </Button>
+            {onGenerateMossApi ? (
+              <>
+                {mossApiStatusError ? <Notice tone="warn">无法读取 MOSS API 配置：{mossApiStatusError}</Notice> : null}
+                {mossApiConfigured === true ? (
+                  <Button
+                    tone="secondary"
+                    size="md"
+                    block
+                    disabled={blocked || full}
+                    onClick={() => onGenerateMossApi(mossModel, mossPromptEnhance)}
+                  >
+                    用 MOSS Image API 生成
+                  </Button>
+                ) : mossApiConfigured === false ? (
+                  <Button tone="secondary" size="md" block onClick={() => onNavigate('/models?tab=apis')}>
+                    配置 MOSS API Key
+                  </Button>
+                ) : (
+                  <Button tone="secondary" size="md" block disabled>
+                    正在读取 MOSS API 配置…
+                  </Button>
+                )}
+              </>
+            ) : null}
           </>
         )}
       </div>

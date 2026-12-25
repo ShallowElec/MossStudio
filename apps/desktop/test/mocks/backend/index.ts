@@ -281,12 +281,48 @@ function defaultHandlers(): Map<string, Handler> {
   }))
 
   const edits = new Map<string, ImageEditChannel>()
+  let mossApiHasKey = false
   const editHandler = (ipc: string, handler: (payload: unknown) => unknown) =>
     h.set(ipc, (payload, { state }) => {
       if (!state.settings.externalImageEditEnabled) throw new MockIpcError('E_FEATURE_OFF', '请先打开外接重绘')
       return handler(payload)
     })
   editHandler(Ipc.imageEditChannelsList, () => [...edits.values()])
+  h.set(Ipc.modelApiMossStatus, () => ({ hasKey: mossApiHasKey }))
+  h.set(Ipc.modelApiMossKeySave, (payload) => {
+    const { apiKey } = schemas.modelApiMossKeySave.parse(payload)
+    mossApiHasKey = apiKey !== null
+    return { hasKey: mossApiHasKey }
+  })
+  h.set(Ipc.modelApiMossImageGenerate, (payload, { state, emit }) => {
+    if (!mossApiHasKey) throw new MockIpcError('E_API_KEY', '请先配置 MOSS API Key')
+    const input = schemas.modelApiMossImageGenerate.parse(payload)
+    const job = submittedJobFixture(
+      {
+        projectId: input.projectId,
+        canvasId: input.canvasId,
+        canvasTitle: input.canvasTitle,
+        prompt: input.prompt,
+        negativePrompt: input.negativePrompt,
+        width: input.width,
+        height: input.height,
+        steps: input.numInferenceSteps,
+        cfg: input.guidanceScale,
+        seed: input.seed,
+      },
+      `moss-api-${state.jobs.length + 1}`,
+    )
+    const apiJob: JobRecord = {
+      ...job,
+      engine: 'moss-api',
+      instanceId: 'moss-platform',
+      instanceName: input.model,
+      modelSnapshot: { provider: 'moss-platform', modelId: input.model, promptEnhance: input.promptEnhance },
+    }
+    state.jobs = [apiJob, ...state.jobs]
+    emit(Events.job, apiJob)
+    return apiJob
+  })
   editHandler(Ipc.imageEditChannelsSave, (payload) => {
     const { id = crypto.randomUUID(), apiKey, ...fields } = schemas.imageEditChannelsSave.parse(payload),
       old = edits.get(id)

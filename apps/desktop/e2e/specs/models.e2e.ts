@@ -12,6 +12,22 @@ describe('models', () => {
   const app = useApp()
   const featured = (page: Page) => page.locator('[data-oobe="model"]')
 
+  it('manages the MOSS API credential and lists modality-specific routes', async () => {
+    const page = await app.open({ scenario: 'ready', route: '/models?tab=apis', theme: 'dark' })
+    await expect.poll(() => page.getByRole('heading', { name: 'MOSS 平台' }).isVisible()).toBe(true)
+    await expect.poll(() => page.getByText('POST /v1/videos/generations').isVisible()).toBe(true)
+    await expect.poll(() => page.getByText('POST /v1/audio/voice/generations').isVisible()).toBe(true)
+    await expect.poll(() => page.getByText('WebSocket /v1/realtime · WebRTC /v1/realtime/rtc/grants').isVisible()).toBe(true)
+    await page.getByLabel('MOSS API Key').fill('moss-test-key')
+    await page.getByRole('button', { name: '保存密钥' }).click()
+    await expect.poll(() => page.getByText('密钥已保存', { exact: true }).isVisible()).toBe(true)
+    expect(await app.calls('model-api:moss-key-save')).toEqual([{ apiKey: 'moss-test-key' }])
+    await page.getByRole('button', { name: '移除密钥' }).click()
+    await expect.poll(() => page.getByText('尚未配置密钥', { exact: true }).isVisible()).toBe(true)
+    expect(await app.calls('model-api:moss-key-save')).toEqual([{ apiKey: 'moss-test-key' }, { apiKey: null }])
+    await app.screenshot('models-external-api-dark')
+  })
+
   it('connects, refreshes and removes a shared model directory', async () => {
     const page = await app.open({
       scenario: 'sharedModelDirectory',

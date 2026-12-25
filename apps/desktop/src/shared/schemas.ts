@@ -1,5 +1,6 @@
 import { UI_SCALES } from './uiScale'
 import { z } from 'zod'
+import { MOSS_IMAGE_MAX_PIXELS, MOSS_IMAGE_MAX_PROMPT_LENGTH, MOSS_IMAGE_MODEL_IDS } from './mossApi'
 import { DIMENSION_STEP, MAX_DIMENSION, MIN_DIMENSION, PIXEL_BUDGET_MESSAGE, withinPixelBudget } from './imageGeometry'
 import { agentCardAnswerSchema } from './agent/cards'
 import { UPDATE_CHANNELS } from './install'
@@ -380,6 +381,35 @@ export const schemas = {
   imageEditChannelsSave: z.strictObject({ ...channelFields, ...editEndpoint }),
   imageEditChannelsRemove: z.strictObject({ id: z.uuid() }),
   imageEditDiscoverModels: z.strictObject(editEndpoint),
+  modelApiMossKeySave: z.strictObject({
+    apiKey: z
+      .string()
+      .trim()
+      .min(1)
+      .max(4096)
+      .regex(/^[!-~]+$/)
+      .nullable(),
+  }),
+  modelApiMossImageGenerate: z
+    .strictObject({
+      projectId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,119}$/),
+      canvasId: z.string().trim().min(1).max(160),
+      canvasLineage: z.array(z.string().trim().min(1).max(160)).max(32),
+      canvasTitle: z.string().trim().min(1).max(120),
+      model: z.enum(MOSS_IMAGE_MODEL_IDS),
+      prompt: z.string().trim().min(1).max(MOSS_IMAGE_MAX_PROMPT_LENGTH),
+      negativePrompt: z.string().max(MOSS_IMAGE_MAX_PROMPT_LENGTH),
+      width: z.number().int().min(256).max(2048).multipleOf(16),
+      height: z.number().int().min(256).max(2048).multipleOf(16),
+      numInferenceSteps: z.number().int().min(1).max(100),
+      guidanceScale: z.number().min(0).max(10),
+      seed: z.number().int().min(0).max(4_294_967_295),
+      promptEnhance: z.boolean(),
+    })
+    .refine((value) => value.width * value.height <= MOSS_IMAGE_MAX_PIXELS, {
+      message: '图片尺寸的总像素不能超过 2,097,152。',
+      path: ['width'],
+    }),
   /** `runId` comes only from the 外接重绘 dialog; an Agent's arguments are checked against `imageEditArgs` first. */
   imageEditRun: imageEditArgs.extend({ channelId: z.uuid(), revision: z.uuid(), runId: z.uuid().optional() }),
   imageEditCancel: z.strictObject({ runId: z.uuid() }),

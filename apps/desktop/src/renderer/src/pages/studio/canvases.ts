@@ -534,6 +534,22 @@ export function moveBox(
   return [left, top, left + width, top + height]
 }
 
+export function duplicateLayer(canvas: ProjectCanvas, layerId: string): ProjectLayer | null {
+  const layer = canvas.layers.find((item) => item.id === layerId)
+  if (!layer) return null
+  const offset = Math.max(12, Math.round(Math.min(canvas.width, canvas.height) * 0.02))
+  const [left, top, right, bottom] = layer.bbox
+  const dx = right + offset <= canvas.width ? offset : left >= offset ? -offset : 0
+  const dy = bottom + offset <= canvas.height ? offset : top >= offset ? -offset : 0
+  return {
+    ...layer,
+    id: crypto.randomUUID(),
+    bbox: moveBox(layer.bbox, dx, dy, canvas),
+    visible: true,
+    locked: false,
+  }
+}
+
 /** A corner of a region box: north/south, west/east. */
 export type BoxCorner = 'nw' | 'ne' | 'sw' | 'se'
 
@@ -584,6 +600,11 @@ export function reorderLayers(layers: readonly ProjectLayer[], fromId: string, t
   const [moved] = next.splice(from, 1)
   next.splice(to, 0, moved)
   return next
+}
+
+/** Reorder by the inspector's top-to-bottom view while keeping canvas storage bottom-to-top. */
+export function reorderLayersFromInspector(layers: readonly ProjectLayer[], fromId: string, toId: string): ProjectLayer[] {
+  return reorderLayers([...layers].reverse(), fromId, toId).reverse()
 }
 
 /**

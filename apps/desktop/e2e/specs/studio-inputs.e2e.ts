@@ -179,6 +179,7 @@ describe('studio inputs', () => {
     const page = await openStudio(app, {
       features: { imageInput: false, control: false, references: false, samplers: false, hires: false },
     })
+    await page.locator('[data-settings-summary]').click()
     await page.getByRole('button', { name: /高级/ }).first().click()
     await page.locator('[data-sampling-section]').waitFor()
     expect(await inputs(page).count()).toBe(0)
@@ -203,6 +204,7 @@ describe('studio inputs', () => {
 
   it('sends the 高级 sampling choices; 高清修复 makes the result card the output size', async () => {
     const page = await openStudio(app)
+    await page.locator('[data-settings-summary]').click()
     await page.getByRole('button', { name: /高级/ }).first().click()
     const sampler = page.getByRole('combobox', { name: '采样器' })
     await expect.poll(() => sampler.locator('option').first().textContent()).toBe('默认')
@@ -239,6 +241,7 @@ describe('studio inputs', () => {
 
   it('runs a 高清修复 target saved over the pixel budget at the fitted size it shows', async () => {
     const page = await openStudio(app, { sampling: { hires: { width: 4096, height: 4096, strength: 0.35 } } })
+    await page.locator('[data-settings-summary]').click()
     await page.getByRole('button', { name: /高级/ }).first().click()
     await page.locator('[data-sampling-section]').getByText('输出 2048 × 2048').waitFor()
     await generate(page).click()

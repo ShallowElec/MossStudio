@@ -86,6 +86,13 @@ const running = new Map<string, RunningJob>()
  * (while their model, GPU and weights were being looked up): they never start.
  */
 const canceledBeforeStart = new Set<string>()
+interface PendingExternalImageJob {
+  job: JobRecord
+  input: StartExternalImageJobInput
+  controller: AbortController
+}
+const externalImageQueue: PendingExternalImageJob[] = []
+let externalImageRunning: PendingExternalImageJob | null = null
 const seqs = new Map<string, number>()
 const completionListeners: Array<(job: JobRecord) => void> = []
 let loaded: Promise<void> | null = null
@@ -1650,8 +1657,151 @@ export async function startTrainingJob(input: StartTrainingJobInput): Promise<Jo
   return snapshot(job)
 }
 
+export interface StartExternalImageJobInput {
+  projectId: string
+  canvasId: string
+  canvasLineage: string[]
+  canvasTitle: string
+  modelId: string
+  modelName: string
+  prompt: string
+  negativePrompt: string
+  width: number
+  height: number
+  steps: number
+  cfg: number
+  seed: number
+  promptEnhance: boolean
+  execute: (signal: AbortSignal) => Promise<{ path: string; width: number; height: number; modelSnapshot?: unknown }>
+}
+
+export async function startExternalImageJob(input: StartExternalImageJobInput): Promise<JobRecord> {
+  await loadJobs()
+  const sourceId = input.canvasLineage[0] ?? input.canvasId
+  const activeRuns = [...jobs.values()].filter(
+    (job) =>
+      job.projectId === input.projectId &&
+      job.kind === 'inference' &&
+      (job.state === 'queued' || job.state === 'starting' || job.state === 'running') &&
+      (job.canvasLineage?.[0] ?? job.canvasId) === sourceId,
+  )
+  const reservations = [...canvasReservations.values()].filter(
+    (reservation) => reservation.projectId === input.projectId && reservation.sourceId === sourceId,
+  )
+  const activeIds = new Set(activeRuns.map((job) => job.canvasId))
+  const waitingReservations = reservations.filter((reservation) => !activeIds.has(reservation.canvasId)).length
+  if (activeRuns.length + waitingReservations > MAX_QUEUED_RUNS) {
+    throw codedError('E_QUEUE_FULL', `这个画面已经排了 ${MAX_QUEUED_RUNS} 张，等前面的画完再加`)
+  }
+  if (activeRuns.some((job) => job.canvasId === input.canvasId) || reservations.some((row) => row.canvasId === input.canvasId)) {
+    throw codedError('E_CANVAS_BUSY', '此 Canvas 已有任务正在运行，请等待完成或先取消该任务。')
+  }
+
+  const job: JobRecord = {
+    id: `moss-api-${Date.now().toString(36)}-${randomUUID().slice(0, 6)}`,
+    instanceId: 'moss-platform',
+    instanceName: input.modelName,
+    workspace: 'clover',
+    projectId: input.projectId,
+    canvasId: input.canvasId,
+    canvasLineage: input.canvasLineage,
+    canvasTitle: input.canvasTitle,
+    kind: 'inference',
+    mode: 'runner',
+    engine: 'moss-api',
+    state: 'queued',
+    stage: 'idle',
+    params: {
+      prompt: input.prompt,
+      negativePrompt: input.negativePrompt,
+      width: input.width,
+      height: input.height,
+      steps: input.steps,
+      cfg: input.cfg,
+      seed: input.seed,
+      profile: 'base',
+    },
+    progress: { stage: 'idle', current: 0, total: 1, percent: 0 },
+    modelSnapshot: { provider: 'moss-platform', modelId: input.modelId, promptEnhance: input.promptEnhance },
+    startedAt: new Date().toISOString(),
+  }
+  job.logPath = logPath(job.id)
+  jobs.set(job.id, job)
+  logs.set(job.id, [])
+  seqs.set(job.id, 0)
+  externalImageQueue.push({ job, input, controller: new AbortController() })
+  refreshExternalImageQueuePositions()
+  pumpExternalImageQueue()
+  return snapshot(job)
+}
+
+function refreshExternalImageQueuePositions(): void {
+  externalImageQueue.forEach((pending, index) => {
+    const queuePosition = index + 1
+    if (pending.job.queuePosition !== queuePosition) update(pending.job, { queuePosition })
+  })
+}
+
+function pumpExternalImageQueue(): void {
+  if (externalImageRunning) return
+  const next = externalImageQueue.shift()
+  if (!next) return
+  refreshExternalImageQueuePositions()
+  externalImageRunning = next
+  update(next.job, {
+    state: 'running',
+    stage: 'text',
+    queuePosition: undefined,
+    progress: { stage: 'text', current: 0, total: 1, percent: 0 },
+    runStartedAt: new Date().toISOString(),
+  })
+  void (async () => {
+    try {
+      const result = await next.input.execute(next.controller.signal)
+      if (next.controller.signal.aborted) throw next.controller.signal.reason
+      update(next.job, {
+        state: 'succeeded',
+        stage: 'ready',
+        progress: { stage: 'ready', current: 1, total: 1, percent: 100 },
+        outputs: [{ path: result.path, width: result.width, height: result.height, seed: next.input.seed }],
+        modelSnapshot: result.modelSnapshot ?? next.job.modelSnapshot,
+        endedAt: new Date().toISOString(),
+        exitCode: 0,
+      })
+      notifyCompleted(next.job)
+    } catch (error) {
+      const canceled = next.controller.signal.aborted
+      update(next.job, {
+        state: canceled ? 'canceled' : 'failed',
+        ...(canceled
+          ? {}
+          : { error: { code: errorCode(error) ?? 'E_API', message: error instanceof Error ? error.message : String(error) } }),
+        endedAt: new Date().toISOString(),
+        exitCode: canceled ? 130 : 1,
+      })
+      notifyCompleted(next.job)
+    } finally {
+      externalImageRunning = null
+      pumpExternalImageQueue()
+    }
+  })()
+}
+
 export async function cancelJob(id: string): Promise<JobRecord | null> {
   const job = jobs.get(id)
+  if (job && externalImageRunning?.job.id === id) {
+    externalImageRunning.controller.abort()
+    return snapshot(job)
+  }
+  const queuedExternalIndex = externalImageQueue.findIndex((entry) => entry.job.id === id)
+  if (job && queuedExternalIndex >= 0) {
+    externalImageQueue.splice(queuedExternalIndex, 1)
+    update(job, { state: 'canceled', queuePosition: undefined, endedAt: new Date().toISOString(), exitCode: 130 })
+    refreshExternalImageQueuePositions()
+    notifyCompleted(job)
+    pumpExternalImageQueue()
+    return snapshot(job)
+  }
   const runningJob = running.get(id)
   if (!job) return null
   for (const [slot, queue] of engineQueues) {
@@ -1715,6 +1865,14 @@ export async function cancelJob(id: string): Promise<JobRecord | null> {
     if (runningJob.child) killTree(runningJob.child)
   }, 5000)
   return snapshot(job)
+}
+
+export function stopExternalImageJobs(): void {
+  externalImageRunning?.controller.abort()
+  for (const pending of externalImageQueue.splice(0)) {
+    update(pending.job, { state: 'canceled', queuePosition: undefined, endedAt: new Date().toISOString(), exitCode: 130 })
+    notifyCompleted(pending.job)
+  }
 }
 
 /**

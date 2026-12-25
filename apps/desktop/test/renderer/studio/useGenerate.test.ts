@@ -11,6 +11,7 @@ import { SUBMIT_TIMEOUT_MS, useGenerate } from '@renderer/pages/studio/useGenera
 import { dropRun, queuedRunsOf, runsOf } from '@renderer/pages/studio/runs'
 import type { StudioProject } from '@renderer/pages/studio/useStudioProject'
 import { withDescription } from '@renderer/pages/studio/prompt'
+import { call } from '@renderer/lib/api'
 import { canvas } from './fixtures'
 
 beforeAll(() => {
@@ -103,6 +104,43 @@ function mount(
 }
 
 describe('studio/useGenerate', () => {
+  it('creates a project result and submits MOSS Image over its dedicated API channel', async () => {
+    const { api, board, backend, sent } = mount([scene()])
+    await call(Ipc.modelApiMossKeySave, { apiKey: 'fixture-key' })
+
+    const result = await api().generateMossApi('moss-image-sft-1.0', true, 'scene')
+    const [submitted] = backend.callsTo(Ipc.modelApiMossImageGenerate) as Array<Record<string, unknown>>
+
+    expect(result.queued).toBe(true)
+    expect(sent).toHaveLength(0)
+    expect(submitted).toMatchObject({
+      projectId: 'project-1',
+      canvasTitle: '画面 1 · 结果',
+      model: 'moss-image-sft-1.0',
+      prompt: '海边的灯塔',
+      negativePrompt: '',
+      width: 1024,
+      height: 1024,
+      promptEnhance: true,
+    })
+    expect(board.current.find((item) => item.id === result.canvasId)).toMatchObject({
+      jobId: result.jobId,
+      jobState: 'queued',
+    })
+  })
+
+  it('does not silently send image-based canvases to the text-only MOSS Image API', async () => {
+    const { api, board, backend, notify } = mount([scene({ sourceCanvasId: 'image-source' })])
+
+    expect(await api().generateMossApi('moss-image-sft-1.0', false, 'scene')).toMatchObject({
+      queued: false,
+      error: 'MOSS Image API 目前不支持引用其他画面或输入图片',
+    })
+    expect(backend.callsTo(Ipc.modelApiMossImageGenerate)).toHaveLength(0)
+    expect(board.current.filter((item) => item.kind === 'result')).toHaveLength(0)
+    expect(notify).toHaveBeenCalledWith('MOSS Image API 目前不支持引用其他画面或输入图片', 'error')
+  })
+
   it('queues every click: three quick ones send three runs, one after another', async () => {
     const { api, board, sent } = mount([scene()])
     const results = await Promise.all([api().generate('scene'), api().generate('scene'), api().generate('scene')])

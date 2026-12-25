@@ -27,6 +27,7 @@ import {
   purgeLegacySimulationJobs,
   startEngineJob,
   startTrainingJob,
+  stopExternalImageJobs,
   stopTrainingJobs,
 } from './services/supervisor'
 import { resolveServerPath, runMossInferJob, shutdownMossInfer } from './services/mossInfer'
@@ -2032,6 +2033,7 @@ app.on('before-quit', (event) => {
   if (quitCleanupStarted) return
   quitCleanupStarted = true
   stopTrainingJobs()
+  stopExternalImageJobs()
   stopGbcProcesses()
   stopModelSourceDiscovery()
   stopModelImport()

@@ -5,6 +5,7 @@
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { Page } from 'playwright-core'
+import { Ipc } from '@shared/channels'
 import { SHOTS_DIR, settle, useApp } from '../support/app'
 import { expectVisualRules } from '../support/visual'
 
@@ -67,10 +68,14 @@ describe('studio', () => {
     await expect.poll(() => page.getByText('先写一句描述', { exact: true }).isVisible()).toBe(true)
 
     await describeCanvas(page, '海边的灯塔，黄昏，暖色调')
-    // Model, size and LoRA fold into one line under the description.
+    const workflow = page.getByRole('tablist', { name: '画面工作流' })
+    expect(await workflow.getByRole('tab', { name: '创作内容' }).getAttribute('aria-selected')).toBe('true')
+    expect(await page.getByRole('textbox', { name: '描述', exact: true }).isVisible()).toBe(true)
+    // The configuration summary is a shortcut into the generation step.
     const summary = page.locator('[data-settings-summary]')
     expect(await summary.textContent()).toBe('MOSS-Image SFT 1:1')
     await summary.click()
+    expect(await workflow.getByRole('tab', { name: '生成设置' }).getAttribute('aria-selected')).toBe('true')
     await page.getByRole('group', { name: '尺寸' }).getByRole('button', { name: '16:9' }).click()
     expect(await summary.textContent()).toBe('MOSS-Image SFT 16:9')
     await page.getByRole('group', { name: '质量' }).getByRole('button', { name: '精细' }).click()
@@ -98,6 +103,33 @@ describe('studio', () => {
     const [, second] = await submitted(page, 2)
     expect(second).toMatchObject({ prompt: '海边的灯塔，黄昏，暖色调', width: 1280, height: 720, steps: 50 })
     expect(second!.seed).not.toBe(first!.seed)
+  })
+
+  it('configures MOSS API from Studio and creates an API-backed result card', async () => {
+    const page = await app.open({ scenario: 'ready', route: '/studio' })
+    await openStudio(page)
+    await page.getByRole('button', { name: '配置 MOSS API Key' }).click()
+    await expect.poll(() => page.getByText('尚未配置密钥').isVisible()).toBe(true)
+    await page.getByRole('textbox', { name: 'MOSS API Key' }).fill('fixture-key')
+    await page.getByRole('button', { name: '保存密钥' }).click()
+    await expect.poll(() => page.getByText('密钥已保存').isVisible()).toBe(true)
+    await page.getByRole('link', { name: '创作', exact: true }).click()
+    await openStudio(page)
+    await describeCanvas(page, '海边的灯塔')
+    const generate = page.getByRole('button', { name: '用 MOSS Image API 生成' })
+    await expect.poll(() => generate.isEnabled()).toBe(true)
+    await generate.click()
+
+    await expect.poll(async () => (await app.calls<Record<string, unknown>>(Ipc.modelApiMossImageGenerate)).length).toBe(1)
+    const [payload] = await app.calls<Record<string, unknown>>(Ipc.modelApiMossImageGenerate)
+    expect(payload).toMatchObject({
+      model: 'moss-image-sft-1.0',
+      prompt: '海边的灯塔',
+      width: 1024,
+      height: 1024,
+      promptEnhance: false,
+    })
+    await expect.poll(() => page.locator('[data-canvas-card]').count()).toBe(2)
   })
 
   it('offers seven shapes and a pixel tier, and sends the size they make', async () => {
@@ -128,6 +160,7 @@ describe('studio', () => {
     const page = await app.open({ scenario: 'ready', route: '/studio' })
     await openStudio(page)
     await describeCanvas(page, 'a red bicycle')
+    await page.locator('[data-settings-summary]').click()
     await page.getByRole('button', { name: /高级/ }).click()
     await page.getByRole('textbox', { name: '种子' }).fill('1234')
     // Typing a seed locks it.
@@ -414,7 +447,7 @@ describe('studio', () => {
     await field.fill('一盆绿植')
     await field.press('Enter')
     // The regions are listed under the description.
-    await expect.poll(() => page.getByRole('region', { name: '全部区域' }).locator('[data-layer-id]').count()).toBe(2)
+    await expect.poll(() => page.getByRole('region', { name: '提示词图层' }).locator('[data-layer-id]').count()).toBe(2)
     // Regions alone are not a prompt: the overall description is still asked for.
     await expect.poll(() => page.getByText('先写一句整体描述').isVisible()).toBe(true)
     await describeCanvas(page, '阳光明媚的客厅')
@@ -433,6 +466,35 @@ describe('studio', () => {
     const [, again] = await submitted(page, 2)
     expect(again!.prompt).toBe(run!.prompt)
     expect(again!.seed).not.toBe(run!.seed)
+  })
+
+  it('creates, copies, orders and deletes prompt layers from the content panel', async () => {
+    const page = await app.open({ scenario: 'ready', route: '/studio', theme: 'light' })
+    await openStudio(page)
+    const panel = page.getByRole('region', { name: '提示词图层' })
+    const rows = panel.locator('[data-layer-id]')
+    await expect.poll(() => panel.isVisible()).toBe(true)
+    await expect.poll(() => rows.count()).toBe(0)
+
+    await panel.getByRole('button', { name: '新建图层', exact: true }).click()
+    await expect.poll(() => rows.count()).toBe(1)
+    const originalId = await rows.first().getAttribute('data-layer-id')
+    await panel.getByRole('button', { name: '复制', exact: true }).click()
+    await expect.poll(() => rows.count()).toBe(2)
+    expect(await rows.first().getAttribute('data-layer-id')).not.toBe(originalId)
+    expect(await rows.nth(1).getAttribute('data-layer-id')).toBe(originalId)
+
+    await rows.nth(1).locator('[data-layer-select]').click()
+    await panel.getByRole('group', { name: '区域类型' }).getByRole('button', { name: '文字' }).click()
+    expect(await rows.nth(0).getAttribute('data-layer-kind')).toBe('object')
+    expect(await rows.nth(1).getAttribute('data-layer-kind')).toBe('text')
+
+    await panel.getByRole('button', { name: '删除', exact: true }).first().click()
+    const confirm = page.getByRole('dialog', { name: '删除这个图层？' })
+    await expect.poll(() => confirm.isVisible()).toBe(true)
+    await confirm.getByRole('button', { name: '删除图层', exact: true }).click()
+    await expect.poll(() => rows.count()).toBe(1)
+    expect(await rows.first().getAttribute('data-layer-kind')).toBe('object')
   })
 
   it('the only 画面 of a new board offers three ideas; one click writes it as the description', async () => {
@@ -768,6 +830,7 @@ describe('studio on a laptop whose 2 GB card is too small for the model', () => 
     })
     await app.start()
     await openStudio(page)
+    await page.locator('[data-settings-summary]').click()
     await page.getByRole('button', { name: /高级/ }).first().click()
     await expect
       .poll(() => page.locator('#studio-gpu option').allInnerTexts())

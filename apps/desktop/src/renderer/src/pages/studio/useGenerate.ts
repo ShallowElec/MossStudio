@@ -2,6 +2,7 @@ import { useCallback, useRef } from 'react'
 import type { BackendInfo } from '@shared/backend'
 import type { Catalog, ControlAdapterEntry, EngineFeatures, JobRecord, ManagedHost, ModelBundle, ProjectCanvas } from '@shared/types'
 import { Ipc } from '@shared/channels'
+import { MOSS_IMAGE_MAX_PROMPT_LENGTH, mossImageDimensionsFit, type MossImageModelId } from '@shared/mossApi'
 import { httpStatusClass } from '@shared/feedback'
 import { MAX_QUEUED_RUNS, blockedCanvasIds, canvasLineage } from '@shared/canvasJobBranch'
 import { adapterStatuses, normalizeCanvasAdapters } from '@shared/adapters'
@@ -73,6 +74,16 @@ interface PreparedRun {
   modelName: string
 }
 
+interface PreparedMossRun {
+  taskId: string
+  source: ProjectCanvas
+  canvases: ProjectCanvas[]
+  prompt: string
+  model: MossImageModelId
+  promptEnhance: boolean
+  seed: number
+}
+
 type RunResult = { queued: boolean; canvasId?: string; jobId?: string; error?: string }
 
 /**
@@ -102,6 +113,7 @@ export function useGenerate(options: {
 }): {
   /** `smaller`: the 画面 goes one size step down first (it ran out of GPU memory). */
   generate: (canvasId?: string, seed?: SeedMode, runOptions?: { smaller?: boolean }) => Promise<RunResult>
+  generateMossApi: (model: MossImageModelId, promptEnhance: boolean, canvasId?: string) => Promise<RunResult>
 } {
   const chain = useRef<Promise<unknown>>(Promise.resolve())
   const backend = useRef<BackendInfo | null>(null)
@@ -390,6 +402,104 @@ export function useGenerate(options: {
     [fail],
   )
 
+  const prepareMossApi = useCallback(
+    (requestedId: string | null, model: MossImageModelId, promptEnhance: boolean): PreparedMossRun | { error: string } => {
+      const { project } = latest.current
+      const canvases = project.canvasesRef.current
+      const found = canvases.find((canvas) => canvas.id === requestedId)
+      if (!found || found.kind !== 'layout') return { error: 'MOSS Image API 目前只支持普通文生图画面' }
+      if (found.sourceCanvasId || Object.keys(found.inputs ?? {}).length > 0) {
+        return { error: 'MOSS Image API 目前不支持引用其他画面或输入图片' }
+      }
+      const generating = generationCanvas(found, canvases)
+      if (normalizeCanvasAdapters(generating.adapters).some((adapter) => adapter.strength > 0)) {
+        return { error: 'MOSS Image API 暂不支持 LoRA 或风格节点，请先移除后再试' }
+      }
+      const node = nodeBlockers(generating, canvases)
+      if (node.length) return { error: node[0]!.message }
+      const compiled = compileCanvasPrompt(generating)
+      if (!compiled.ok) return { error: compiled.errors[0] ?? '描述还不完整' }
+      if (compiled.prompt.length > MOSS_IMAGE_MAX_PROMPT_LENGTH) return { error: 'MOSS Image 提示词不能超过 4000 个字符' }
+      if (!mossImageDimensionsFit(found.width, found.height)) {
+        return { error: 'MOSS Image 尺寸需为 256–2048 像素的 16 倍数，总像素不超过 2,097,152' }
+      }
+      if (found.cfg < 0 || found.cfg > 10) return { error: 'MOSS Image 的引导强度范围是 0–10，请调整 CFG' }
+      if (!Number.isInteger(found.steps) || found.steps < 1 || found.steps > 100) {
+        return { error: 'MOSS Image 的步数需在 1–100 之间' }
+      }
+      if (found.negative.length > MOSS_IMAGE_MAX_PROMPT_LENGTH) return { error: '反向提示词不能超过 4000 个字符' }
+      if (blockedCanvasIds(canvases, useApp.getState().jobs).has(found.id)) {
+        return { error: '这个画面或它的来源正在生成，等它完成后再试' }
+      }
+      const runs = runsOf(found, canvases)
+      if (queuedRunsOf(runs).length >= MAX_QUEUED_RUNS) return { error: '排队已满，等前面的画完再加' }
+      const seed = seedForRun(found)
+      const updatedCanvases = canvases.map((canvas) => (canvas.id === found.id ? { ...canvas, seed } : canvas))
+      const going = runs.some((run) => ACTIVE_JOB_STATES.has(run.jobState ?? ''))
+      const task = taskCanvasFor({ ...found, seed }, updatedCanvases, crypto.randomUUID(), going)
+      project.setRunCanvases(task.canvases)
+      return { taskId: task.taskId, source: { ...found, seed }, canvases, prompt: compiled.prompt, model, promptEnhance, seed }
+    },
+    [],
+  )
+
+  const sendMossApi = useCallback(
+    async (run: PreparedMossRun): Promise<RunResult> => {
+      const { project, notify } = latest.current
+      const { taskId, source } = run
+      const present = (): boolean => project.canvasesRef.current.some((canvas) => canvas.id === taskId)
+      const drop = (): void => project.setRunCanvases((previous) => previous.filter((canvas) => canvas.id !== taskId))
+      if (!present()) return { queued: false, error: '已取消' }
+      try {
+        const saved = await project.saveNow({ canvases: project.canvasesRef.current, selectedCanvasId: project.selectedRef.current })
+        if (!saved) throw new Error('项目没有保存成功，请稍后再试')
+        const job = await call<JobRecord>(Ipc.modelApiMossImageGenerate, {
+          projectId: saved.id,
+          canvasId: taskId,
+          canvasLineage: canvasLineage(source, run.canvases),
+          canvasTitle: `${source.title} · 结果`,
+          model: run.model,
+          prompt: run.prompt,
+          negativePrompt: source.negative,
+          width: source.width,
+          height: source.height,
+          numInferenceSteps: source.steps,
+          guidanceScale: source.cfg,
+          seed: run.seed,
+          promptEnhance: run.promptEnhance,
+        })
+        if (!isJobRecord(job)) throw new Error('MOSS Image API 返回了无法识别的任务')
+        if (!present()) {
+          await call(Ipc.jobCancel, { id: job.id }).catch(() => undefined)
+          return { queued: false, error: '已取消' }
+        }
+        const observed = useApp.getState().jobs.find((item) => item.id === job.id)
+        project.setRunCanvases((previous) =>
+          previous.map((canvas) => (canvas.id === taskId ? { ...canvas, jobId: job.id, jobState: observed?.state ?? job.state } : canvas)),
+        )
+        if (!(await project.saveNow())) notify('已提交 MOSS Image 生成，但项目没有保存成功；进度可以在「活动」里查看', 'error')
+        return { queued: true, canvasId: taskId, jobId: job.id }
+      } catch (error) {
+        drop()
+        return fail(error instanceof Error ? error.message : String(error))
+      }
+    },
+    [fail],
+  )
+
+  const generateMossApi = useCallback(
+    (model: MossImageModelId, promptEnhance: boolean, canvasId?: string): Promise<RunResult> => {
+      const id = canvasId ?? latest.current.project.selectedRef.current
+      const prepared = prepareMossApi(id, model, promptEnhance)
+      if ('error' in prepared) return Promise.resolve(fail(prepared.error))
+      const go = (): Promise<RunResult> => sendMossApi(prepared)
+      const result = chain.current.then(go, go)
+      chain.current = result.catch(() => undefined)
+      return result
+    },
+    [fail, prepareMossApi, sendMossApi],
+  )
+
   const generate = useCallback(
     (canvasId?: string, seedMode: SeedMode = 'auto', runOptions: { smaller?: boolean } = {}): Promise<RunResult> => {
       const id = canvasId ?? latest.current.project.selectedRef.current
@@ -412,5 +522,5 @@ export function useGenerate(options: {
     [prepare, send, fail],
   )
 
-  return { generate }
+  return { generate, generateMossApi }
 }

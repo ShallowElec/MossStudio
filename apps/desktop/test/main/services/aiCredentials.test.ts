@@ -124,6 +124,19 @@ describe('language model API keys', () => {
   })
 })
 
+describe('MOSS model API key', () => {
+  it('keeps only encrypted credentials in the secure vault and exposes status, not the key', async () => {
+    const { getMossApiCredentialStatus, saveMossApiCredential } = await import('@main/services/modelApiCredentials')
+    expect(getMossApiCredentialStatus()).toEqual({ hasKey: false })
+    expect(saveMossApiCredential('moss-secret-key')).toEqual({ hasKey: true })
+    expect(readFileSync(credentialsFile(), 'utf8')).not.toContain('moss-secret-key')
+    expect(credentials()).toEqual({ 'external-api:moss-platform': expect.any(String) })
+    expect(getMossApiCredentialStatus()).toEqual({ hasKey: true })
+    expect(saveMossApiCredential(null)).toEqual({ hasKey: false })
+    expect(credentials()).toEqual({})
+  })
+})
+
 describe('plain API keys in agent.json (from before encryption)', () => {
   it('move into the encrypted store and leave agent.json, keeping everything else', async () => {
     writeLegacyAgent()

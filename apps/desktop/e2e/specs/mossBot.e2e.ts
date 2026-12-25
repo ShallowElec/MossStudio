@@ -316,14 +316,17 @@ describe('Moss Bot unified three-column board and dialogue', () => {
     await expect.poll(() => page.locator('aside[aria-label="生成设置"]').getAttribute('data-collapsed')).toBe('true')
     expect(await consoleTab.getAttribute('aria-pressed')).toBe('false')
 
-    // Clicking a native canvas card auto-reveals the floating left details sidebar; manual toggle pins/collapses deterministically.
+    // Selecting a canvas keeps the Bot workspace open; its settings panel is an explicit, floating drawer.
     const nativeCard = page.locator('article[data-canvas-card="canvas-poster"]')
     await nativeCard.waitFor()
     await nativeCard.click()
+    await expect.poll(() => page.locator('aside[aria-label="生成设置"]').getAttribute('data-collapsed')).toBe('true')
+    const detailsToggle = page.locator('[data-bot-toggle-details]')
+    expect(await detailsToggle.textContent()).toContain('画面设置')
+    await detailsToggle.click()
     await expect.poll(() => page.locator('aside[aria-label="生成设置"]').getAttribute('data-collapsed')).toBeNull()
     expect(await page.locator('aside[aria-label="生成设置"]').getAttribute('data-floating')).toBe('true')
     await page.locator('[data-bot-left-header]').waitFor()
-    const detailsToggle = page.locator('[data-bot-toggle-details]')
     await detailsToggle.click()
     await expect.poll(() => page.locator('aside[aria-label="生成设置"]').getAttribute('data-collapsed')).toBe('true')
     await detailsToggle.click()

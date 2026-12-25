@@ -89,7 +89,6 @@ describe('Studio region panel layout stability', () => {
             null,
             createElement(ParamsPanelComponent, {
               canvas: currentCanvas,
-              regionCount: currentCanvas.layers.length,
               catalog: null,
               bundle: { bundle: null, installed: false, unavailable: false },
               settings: null,

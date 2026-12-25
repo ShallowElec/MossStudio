@@ -668,7 +668,7 @@ export function parseModelsQuery(search: string): {
   bundleId: string | null
   component: string | null
   hostId: string | null
-  tab: 'models' | 'lora' | 'downloads' | null
+  tab: 'models' | 'lora' | 'downloads' | 'apis' | null
 } {
   const query = new URLSearchParams(search)
   const tab = query.get('tab')
@@ -677,7 +677,7 @@ export function parseModelsQuery(search: string): {
     bundleId: query.get('bundle') || null,
     component: component || null,
     hostId: query.get('hostId') || null,
-    tab: tab === 'lora' || tab === 'downloads' || tab === 'models' ? tab : component === 'adapter' ? 'lora' : null,
+    tab: tab === 'lora' || tab === 'downloads' || tab === 'models' || tab === 'apis' ? tab : component === 'adapter' ? 'lora' : null,
   }
 }
 

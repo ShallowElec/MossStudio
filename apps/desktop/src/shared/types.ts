@@ -1119,7 +1119,7 @@ export interface JobGpuProfile {
 
 export interface JobRecord {
   modelSnapshot?: unknown
-  engine?: 'runner' | 'mossinfer'
+  engine?: 'runner' | 'mossinfer' | 'moss-api'
   projectId?: string
   canvasId?: string
   canvasLineage?: string[]

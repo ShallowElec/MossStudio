@@ -253,6 +253,70 @@ it('dispatches worker progress and cancellation through the existing lifecycle',
 const updates = (id: string): JobRecord[] =>
   emit.mock.calls.filter(([channel, job]) => channel === Events.job && (job as JobRecord).id === id).map(([, job]) => job as JobRecord)
 
+const externalImageJob = (
+  patch: Partial<Parameters<typeof supervisor.startExternalImageJob>[0]> = {},
+): Parameters<typeof supervisor.startExternalImageJob>[0] => ({
+  projectId: 'project-1',
+  canvasId: 'result-1',
+  canvasLineage: ['scene-1'],
+  canvasTitle: 'Scene · result',
+  modelId: 'moss-image-sft-1.0',
+  modelName: 'MOSS Image SFT 1.0',
+  prompt: 'a lighthouse',
+  negativePrompt: '',
+  width: 512,
+  height: 512,
+  steps: 28,
+  cfg: 4.5,
+  seed: 42,
+  promptEnhance: false,
+  execute: async () => ({ path: '/project/assets/image.png', width: 512, height: 512 }),
+  ...patch,
+})
+
+describe('MOSS API image jobs', () => {
+  it('serializes requests, supports canceling queued work, and records the output', async () => {
+    let finishFirst!: (value: { path: string; width: number; height: number }) => void
+    const executeFirst = vi.fn(
+      () =>
+        new Promise<{ path: string; width: number; height: number }>((resolve) => {
+          finishFirst = resolve
+        }),
+    )
+    const executeSecond = vi.fn(async () => ({ path: '/project/assets/second.png', width: 512, height: 512 }))
+    const first = await supervisor.startExternalImageJob(externalImageJob({ execute: executeFirst }))
+    const second = await supervisor.startExternalImageJob(externalImageJob({ canvasId: 'result-2', execute: executeSecond }))
+
+    expect(first).toMatchObject({ engine: 'moss-api', state: 'running', modelSnapshot: { modelId: 'moss-image-sft-1.0' } })
+    expect(second).toMatchObject({ state: 'queued', queuePosition: 1 })
+    expect(executeFirst).toHaveBeenCalledTimes(1)
+    expect(executeSecond).not.toHaveBeenCalled()
+
+    await supervisor.cancelJob(second.id)
+    expect((await supervisor.getJob(second.id))?.state).toBe('canceled')
+    finishFirst({ path: '/project/assets/first.png', width: 512, height: 512 })
+    await vi.waitFor(async () => expect((await supervisor.getJob(first.id))?.state).toBe('succeeded'))
+    expect(await supervisor.getJob(first.id)).toMatchObject({
+      outputs: [{ path: '/project/assets/first.png', width: 512, height: 512, seed: 42 }],
+      progress: { percent: 100 },
+    })
+    expect(executeSecond).not.toHaveBeenCalled()
+  })
+
+  it('aborts an active external request when its job is canceled', async () => {
+    const execute = vi.fn(
+      (signal: AbortSignal) =>
+        new Promise<{ path: string; width: number; height: number }>((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+        }),
+    )
+    const job = await supervisor.startExternalImageJob(externalImageJob({ execute }))
+    await supervisor.cancelJob(job.id)
+    await vi.waitFor(async () => expect((await supervisor.getJob(job.id))?.state).toBe('canceled'))
+    expect(execute).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe("engine jobs: the moss-server of the GPU's own install", () => {
   it('starts on a managed install with no moss-server path in settings, and says so when there is none', async () => {
     const { getSettings } = await import('@main/services/settings')

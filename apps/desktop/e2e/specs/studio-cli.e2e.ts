@@ -63,6 +63,7 @@ describe('studio on a 兼容模式 (Vulkan) engine', () => {
     expect(await page.locator('[data-control-row]').count()).toBe(0)
     expect(await page.locator('[data-adapter-picker]').count()).toBe(0)
 
+    await page.locator('[data-settings-summary]').click()
     await page.getByRole('button', { name: /高级/ }).first().click()
     await page.locator('[data-sampling-section]').waitFor()
     expect(await page.getByRole('combobox', { name: '采样器' }).count()).toBe(0)

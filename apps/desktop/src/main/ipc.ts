@@ -165,6 +165,8 @@ import {
   runDialogImageEdit,
   cancelImageEdit,
 } from './services/imageEdit'
+import { getMossApiCredentialStatus, saveMossApiCredential } from './services/modelApiCredentials'
+import { startMossImageGeneration } from './services/mossImageApi'
 import { importImageBytes, importImageFile, pruneProjectMasks, saveMask } from './services/studioAssets'
 import { listControlAdapters, removeControlAdapter } from './services/controlAdapters'
 import { applyThemeSource, applyUiScale, controlWindow, openWindow } from './windows'
@@ -485,6 +487,9 @@ export function registerIpc(): void {
   handle(Ipc.imageEditDiscoverModels, schemas.imageEditDiscoverModels, discoverImageModels)
   handle(Ipc.imageEditRun, schemas.imageEditRun, runDialogImageEdit)
   handle(Ipc.imageEditCancel, schemas.imageEditCancel, ({ runId }) => cancelImageEdit(runId))
+  handle(Ipc.modelApiMossStatus, null, getMossApiCredentialStatus)
+  handle(Ipc.modelApiMossKeySave, schemas.modelApiMossKeySave, ({ apiKey }) => saveMossApiCredential(apiKey))
+  handle(Ipc.modelApiMossImageGenerate, schemas.modelApiMossImageGenerate, startMossImageGeneration)
   const capabilities = createBuiltinMainDispatcher()
   attachCapabilityApproval(capabilities)
   configureMossBotHost({

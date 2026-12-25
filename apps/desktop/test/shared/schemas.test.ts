@@ -72,6 +72,56 @@ const channel = { name: 'Mine', protocol: 'openai-edits', baseUrl: 'https://api.
 const run = { channelId: id, revision: id, path: 'picture.png', projectId: 'p', prompt: 'draw' }
 const cases = {
   imageEditChannelsList: { valid: {}, rejects: { secret: { key: 'x' } } },
+  modelApiMossKeySave: {
+    valid: { apiKey: 'moss-key' },
+    accepts: { clear: { apiKey: null } },
+    rejects: {
+      blank: { apiKey: '   ' },
+      lineBreak: { apiKey: 'moss\nkey' },
+      extra: { apiKey: 'moss-key', key: 'extra' },
+    },
+  },
+  modelApiMossImageGenerate: {
+    valid: {
+      projectId: 'project-1',
+      canvasId: 'result-1',
+      canvasLineage: ['scene-1'],
+      canvasTitle: 'Scene · result',
+      model: 'moss-image-sft-1.0',
+      prompt: 'a lighthouse',
+      negativePrompt: '',
+      width: 1024,
+      height: 1024,
+      numInferenceSteps: 28,
+      guidanceScale: 4.5,
+      seed: 1,
+      promptEnhance: false,
+    },
+    accepts: {
+      maxPixels: {
+        projectId: 'project-1',
+        canvasId: 'result-1',
+        canvasLineage: ['scene-1'],
+        canvasTitle: 'Scene · result',
+        model: 'moss-image-base-1.0',
+        prompt: long(4000),
+        negativePrompt: '',
+        width: 2048,
+        height: 1024,
+        numInferenceSteps: 100,
+        guidanceScale: 10,
+        seed: 4_294_967_295,
+        promptEnhance: true,
+      },
+    },
+    rejects: {
+      unknownModel: { model: 'unlisted-model' },
+      longPrompt: { prompt: long(4001) },
+      unalignedWidth: { width: 1000 },
+      tooManyPixels: { width: 2048, height: 2048 },
+      highGuidance: { guidanceScale: 10.1 },
+    },
+  },
   imageEditChannelsSave: {
     valid: channel,
     rejects: {
@@ -1747,6 +1797,8 @@ const isPlainObject = (value: unknown): value is Record<string, unknown> =>
 
 const STRICT = new Set<keyof Schemas>([
   'imageEditChannelsList',
+  'modelApiMossKeySave',
+  'modelApiMossImageGenerate',
   'imageEditChannelsSave',
   'imageEditChannelsRemove',
   'imageEditDiscoverModels',

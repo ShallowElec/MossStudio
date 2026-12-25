@@ -34,6 +34,7 @@ import { CombinationDialog } from './CombinationDialog'
 import { ControlAdaptersSection } from './ControlAdaptersSection'
 import { LoraTab } from './LoraTab'
 import { ModelSources } from './ModelSources'
+import { ExternalApisTab } from './ExternalApisTab'
 import { DeleteModelDialog, FeaturedModel, ModelList, SizeText } from './ModelEntries'
 import {
   bundleBlocker,
@@ -53,7 +54,7 @@ import { MODEL_READY_TEXT } from '../../lib/format'
 /** Until the catalog is read, downloads are named after their own labels. */
 const EMPTY_CATALOG: Pick<Catalog, 'bundles' | 'models' | 'adapters'> = { bundles: [], models: [], adapters: [] }
 
-type Tab = 'models' | 'lora' | 'downloads'
+type Tab = 'models' | 'lora' | 'downloads' | 'apis'
 
 const sharedRoleLabels: Record<ModelSourceFile['role'], string> = {
   full: '模型',
@@ -536,14 +537,18 @@ export function ModelsPage({ onClose }: { onClose?: () => void } = {}): React.JS
     <PageScroll className="gap-6 px-6 pb-12 pt-6">
       <PageHeader
         title="模型"
-        description="管理生成图片用的模型和 LoRA。"
+        description="管理本机图像模型、LoRA 和外部生成服务。"
         actions={
           <>
-            {locationPicker}
-            <IconButton label="刷新" disabled={refreshing} onClick={() => void refresh()}>
-              <RefreshCw className={refreshing ? 'size-4 animate-spin' : 'size-4'} strokeWidth={1.6} />
-            </IconButton>
-            {importButton}
+            {tab !== 'apis' ? (
+              <>
+                {locationPicker}
+                <IconButton label="刷新" disabled={refreshing} onClick={() => void refresh()}>
+                  <RefreshCw className={refreshing ? 'size-4 animate-spin' : 'size-4'} strokeWidth={1.6} />
+                </IconButton>
+                {importButton}
+              </>
+            ) : null}
             {onClose ? (
               <IconButton label="关闭模型" onClick={onClose}>
                 <X className="size-4" strokeWidth={1.6} />
@@ -561,10 +566,13 @@ export function ModelsPage({ onClose }: { onClose?: () => void } = {}): React.JS
           { value: 'models', label: '模型' },
           { value: 'lora', label: 'LoRA' },
           { value: 'downloads', label: '下载', count: downloadCount },
+          { value: 'apis', label: '外部 API' },
         ]}
       />
 
-      {!catalog ? (
+      {tab === 'apis' ? (
+        <ExternalApisTab />
+      ) : !catalog ? (
         <LoadingRow label="正在读取模型列表…" />
       ) : tab === 'models' ? (
         <ModelsTab catalog={catalog} location={location} preferredBundleId={preferredBundleId} />

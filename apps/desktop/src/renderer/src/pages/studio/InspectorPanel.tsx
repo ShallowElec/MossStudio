@@ -1,14 +1,14 @@
-import { Eye, EyeOff, GripVertical, Lock, LockOpen, Trash2 } from 'lucide-react'
+import { Copy, Eye, EyeOff, GripVertical, Lock, LockOpen, Plus, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import type { ProjectCanvas, ProjectLayer, ProjectLayerKind } from '@shared/types'
 import { Button, ConfirmDialog, EmptyState, FieldLabel, IconButton, Input, Segmented, Textarea, cn } from '../../components/ui'
 import { SliderField } from './InputControls'
-import { reorderLayers } from './canvases'
+import { addRegion, duplicateLayer, reorderLayersFromInspector } from './canvases'
 import { KIND_LABEL } from './RegionLayer'
 
 const KINDS = Object.keys(KIND_LABEL) as ProjectLayerKind[]
 
-/** The selected region and the list of regions of the selected canvas. */
+/** The selected layer and layer list for the selected canvas. */
 export function InspectorPanel({
   canvas,
   selectedRegionId,
@@ -41,11 +41,42 @@ export function InspectorPanel({
 
   const layers = canvas.layers
   const region = layers.find((layer) => layer.id === selectedRegionId) ?? null
+  const listedLayers = [...layers].reverse()
   const patch = (id: string, value: Partial<ProjectLayer>): void =>
     onChangeLayers((items) => items.map((item) => (item.id === id ? { ...item, ...value } : item)))
+  const createLayer = (): void => {
+    const { region: added } = addRegion(canvas, { kind: 'object', caption: '' })
+    onChangeLayers((items) => [...items, added])
+    onSelectRegion(added.id)
+  }
+  const copyLayer = (): void => {
+    if (!region) return
+    const copy = duplicateLayer(canvas, region.id)
+    if (!copy) return
+    onChangeLayers((items) => {
+      const index = items.findIndex((item) => item.id === region.id)
+      return index < 0 ? items : [...items.slice(0, index + 1), copy, ...items.slice(index + 1)]
+    })
+    onSelectRegion(copy.id)
+  }
 
   return (
     <div className="flex min-w-0 flex-col gap-5">
+      <div data-layer-actions className="flex flex-wrap gap-2">
+        <Button size="xs" onClick={createLayer}>
+          <Plus className="size-3.5" strokeWidth={1.6} />
+          新建图层
+        </Button>
+        <Button size="xs" disabled={!region} onClick={copyLayer}>
+          <Copy className="size-3.5" strokeWidth={1.6} />
+          复制
+        </Button>
+        <Button tone="ghost-danger" size="xs" disabled={!region} onClick={() => region && setRemoving(region.id)}>
+          <Trash2 className="size-3.5" strokeWidth={1.6} />
+          删除
+        </Button>
+      </div>
+
       {region ? (
         <section aria-label="区域" className="flex min-w-0 flex-col gap-2.5">
           <FieldLabel as="h3">{KIND_LABEL[region.kind]}区域</FieldLabel>
@@ -110,89 +141,96 @@ export function InspectorPanel({
         </section>
       ) : null}
 
-      <section aria-label="全部区域" className="flex flex-col gap-0.5">
+      <section aria-label="提示词图层" className="flex flex-col gap-0.5">
         <div className="flex items-center justify-between pb-2">
-          <FieldLabel as="h3">区域</FieldLabel>
+          <FieldLabel as="h3">提示词图层</FieldLabel>
           {layers.length ? (
             <Button tone="ghost-danger" size="xs" className="-mr-2" onClick={() => setClearing(true)}>
-              清空
+              清空图层
             </Button>
           ) : null}
         </div>
-        <ul className="flex flex-col gap-0.5">
-          {layers.map((layer, index) => (
-            <li
-              key={layer.id}
-              data-layer-id={layer.id}
-              draggable
-              onDragStart={(event) => {
-                if ((event.target as HTMLElement).closest('button:not([data-layer-select])')) {
-                  event.preventDefault()
-                  return
-                }
-                setDragId(layer.id)
-                event.dataTransfer.effectAllowed = 'move'
-                event.dataTransfer.setData('text/plain', layer.id)
-              }}
-              onDragOver={(event) => {
-                if (!dragId || dragId === layer.id) return
-                event.preventDefault()
-                event.dataTransfer.dropEffect = 'move'
-                setDropId(layer.id)
-              }}
-              onDragLeave={() => setDropId((current) => (current === layer.id ? null : current))}
-              onDrop={(event) => {
-                event.preventDefault()
-                if (dragId && dragId !== layer.id) onChangeLayers((items) => reorderLayers(items, dragId, layer.id))
-                setDragId(null)
-                setDropId(null)
-              }}
-              onDragEnd={() => {
-                setDragId(null)
-                setDropId(null)
-              }}
-              className={cn(
-                'group relative flex h-9 items-center gap-2 rounded-md pl-1 pr-1 text-ui transition-colors',
-                layer.id === selectedRegionId ? 'bg-well' : 'hover:bg-well',
-                dragId === layer.id && 'opacity-40',
-                dropId === layer.id && 'bg-accent-soft',
-              )}
-            >
-              <GripVertical className="size-3.5 shrink-0 cursor-grab text-ink-3" aria-hidden="true" strokeWidth={1.6} />
-              <button
-                type="button"
-                data-layer-select
-                aria-current={layer.id === selectedRegionId ? 'true' : undefined}
-                onClick={() => onSelectRegion(layer.id)}
-                className={cn('flex min-w-0 flex-1 items-center gap-2.5 text-left', layer.visible === false && 'text-ink-3')}
-              >
-                <span className="tabular w-4 shrink-0 text-caption text-ink-2">{index + 1}</span>
-                <span className="shrink-0 px-1 text-micro text-ink-2">{KIND_LABEL[layer.kind]}</span>
-                <span className="min-w-0 flex-1 truncate">{layer.caption || layer.text || '还没有描述'}</span>
-              </button>
-              {layer.locked ? <Lock className="size-3.5 shrink-0 text-ink-2" aria-label="已锁定" strokeWidth={1.6} /> : null}
-              <IconButton
-                label={layer.visible === false ? `显示区域 ${index + 1}` : `隐藏区域 ${index + 1}`}
-                className="size-7"
-                onClick={() => patch(layer.id, { visible: layer.visible === false })}
-              >
-                {layer.visible === false ? (
-                  <EyeOff className="size-3.5" strokeWidth={1.6} />
-                ) : (
-                  <Eye className="size-3.5" strokeWidth={1.6} />
-                )}
-              </IconButton>
-            </li>
-          ))}
-        </ul>
+        {listedLayers.length ? (
+          <ul className="flex flex-col gap-0.5">
+            {listedLayers.map((layer, index) => {
+              return (
+                <li
+                  key={layer.id}
+                  data-layer-id={layer.id}
+                  data-layer-kind={layer.kind}
+                  draggable
+                  onDragStart={(event) => {
+                    if ((event.target as HTMLElement).closest('button:not([data-layer-select])')) {
+                      event.preventDefault()
+                      return
+                    }
+                    setDragId(layer.id)
+                    event.dataTransfer.effectAllowed = 'move'
+                    event.dataTransfer.setData('text/plain', layer.id)
+                  }}
+                  onDragOver={(event) => {
+                    if (!dragId || dragId === layer.id) return
+                    event.preventDefault()
+                    event.dataTransfer.dropEffect = 'move'
+                    setDropId(layer.id)
+                  }}
+                  onDragLeave={() => setDropId((current) => (current === layer.id ? null : current))}
+                  onDrop={(event) => {
+                    event.preventDefault()
+                    if (dragId && dragId !== layer.id) onChangeLayers((items) => reorderLayersFromInspector(items, dragId, layer.id))
+                    setDragId(null)
+                    setDropId(null)
+                  }}
+                  onDragEnd={() => {
+                    setDragId(null)
+                    setDropId(null)
+                  }}
+                  className={cn(
+                    'group relative flex h-9 items-center gap-2 rounded-md pl-1 pr-1 text-ui transition-colors',
+                    layer.id === selectedRegionId ? 'bg-well' : 'hover:bg-well',
+                    dragId === layer.id && 'opacity-40',
+                    dropId === layer.id && 'bg-accent-soft',
+                  )}
+                >
+                  <GripVertical className="size-3.5 shrink-0 cursor-grab text-ink-3" aria-hidden="true" strokeWidth={1.6} />
+                  <button
+                    type="button"
+                    data-layer-select
+                    aria-current={layer.id === selectedRegionId ? 'true' : undefined}
+                    onClick={() => onSelectRegion(layer.id)}
+                    className={cn('flex min-w-0 flex-1 items-center gap-2.5 text-left', layer.visible === false && 'text-ink-3')}
+                  >
+                    <span className="tabular w-4 shrink-0 text-caption text-ink-2">{index + 1}</span>
+                    <span className="shrink-0 px-1 text-micro text-ink-2">{KIND_LABEL[layer.kind]}</span>
+                    <span className="min-w-0 flex-1 truncate">{layer.caption || layer.text || '还没有描述'}</span>
+                  </button>
+                  {layer.locked ? <Lock className="size-3.5 shrink-0 text-ink-2" aria-label="已锁定" strokeWidth={1.6} /> : null}
+                  <IconButton
+                    label={layer.visible === false ? `显示图层 ${index + 1}` : `隐藏图层 ${index + 1}`}
+                    className="size-7"
+                    onClick={() => patch(layer.id, { visible: layer.visible === false })}
+                  >
+                    {layer.visible === false ? (
+                      <EyeOff className="size-3.5" strokeWidth={1.6} />
+                    ) : (
+                      <Eye className="size-3.5" strokeWidth={1.6} />
+                    )}
+                  </IconButton>
+                </li>
+              )
+            })}
+          </ul>
+        ) : (
+          <p className="rounded-lg bg-well px-3 py-4 text-caption text-ink-2">还没有图层。新建后可填写描述或文字。</p>
+        )}
       </section>
 
       <ConfirmDialog
         open={removing !== null}
         onClose={() => setRemoving(null)}
-        title="删除这个区域？"
-        description="区域和它的描述都会删除，画面的其他区域不受影响。"
-        confirmLabel="删除区域"
+        title="删除这个图层？"
+        description="图层和它的描述都会删除，画面的其他图层不受影响。"
+        confirmLabel="删除图层"
         onConfirm={() => {
           onChangeLayers((items) => items.filter((item) => item.id !== removing))
           onSelectRegion(null)
@@ -202,9 +240,9 @@ export function InspectorPanel({
       <ConfirmDialog
         open={clearing}
         onClose={() => setClearing(false)}
-        title="清空所有区域？"
-        description={`这个画面的 ${layers.length} 个区域都会删除，描述和描图会保留。`}
-        confirmLabel="清空区域"
+        title="清空所有图层？"
+        description={`这个画面的 ${layers.length} 个图层都会删除，描述和描图会保留。`}
+        confirmLabel="清空图层"
         onConfirm={() => {
           onChangeLayers(() => [])
           onSelectRegion(null)
