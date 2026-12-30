@@ -3,7 +3,6 @@ import {
   MANNEQUIN_TYPES,
   OPENPOSE_18_LIMBS,
   defaultCamera,
-  isBaseCamera,
   normalizeCamera,
   normalizeMannequin,
   wrapDeg,
@@ -375,7 +374,10 @@ export function computeMannequinSkeleton3D(
   const scale = ((y2 - y1) * z) / (top - bottom)
   const origin: Vec3 = [((x1 + x2) / 2 - W / 2) * z, (y2 - H / 2) * z + bottom * scale, baseFocal(H) * z]
   const orient = rotation(0, -body.yaw, 0)
-  const nativeToWorld = (p: Vec3): Vec3 => transformPoint(add(origin, mv(orient, mul([p[2], -p[1], -p[0]], scale))), body)
+  // Right-handed native-to-world mapping (det = +1):
+  // native +x (forward) -> world -Z (toward camera), native +y (up) -> world -Y (up),
+  // native +z (anatomical right) -> world -X (viewer's screen left when facing camera).
+  const nativeToWorld = (p: Vec3): Vec3 => transformPoint(add(origin, mv(orient, mul([-p[2], -p[1], -p[0]], scale))), body)
 
   const frames: Record<string, { p: Vec3; r: Mat3 }> = {}
   const joints: Record<string, Vec3> = {}
@@ -687,7 +689,12 @@ export function projectStage3D(
 
   const geometries: Record<string, WorldEntityGeometry> = {}
   const worldSkeletons: Record<string, WorldMannequinSkeleton> = {}
+  const seenIds = new Set<string>()
   for (const entity of scene.entities) {
+    if (seenIds.has(entity.id)) {
+      throw new Error(`舞台场景中存在重复的实体 ID：${entity.id}`)
+    }
+    seenIds.add(entity.id)
     const body = normalizeEntityBody(entity, scene)
     geometries[entity.id] = computeEntityGeometry3D(entity, scene, body)
     if (entity.kind === 'character' && entity.mannequin?.enabled !== false && body.anchor === 'world') {
@@ -761,8 +768,11 @@ export function projectStage3D(
   const back = scene.entities.filter((it) => projectedEntities[it.id]!.anchor === 'backdrop')
   const screen = scene.entities.filter((it) => projectedEntities[it.id]!.anchor === 'screen')
   const world = scene.entities.filter((it) => projectedEntities[it.id]!.anchor === 'world')
-  if (effectiveCam.enabled && !isBaseCamera(effectiveCam)) {
-    world.sort((a, b) => projectedEntities[b.id]!.depth - projectedEntities[a.id]!.depth)
+  if (effectiveCam.enabled) {
+    world.sort((a, b) => {
+      const diff = projectedEntities[b.id]!.depth - projectedEntities[a.id]!.depth
+      return Math.abs(diff) > 1e-6 ? diff : 0
+    })
   }
 
   const projectDirection = (dir: Vec3): Point2D | null => {

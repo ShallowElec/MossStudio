@@ -73,13 +73,20 @@ function appendHint(base: string, hint: string | null): string {
   return trimmed.toLowerCase().includes(hint.toLowerCase()) ? trimmed : `${trimmed}, ${hint}`
 }
 
+function assertValidStageDimension(value: number, label: string): number {
+  if (!Number.isInteger(value) || value < 64 || value > 8192 || value % 16 !== 0) {
+    throw new Error(`${label}需要是 64–8192 之间且为 16 的倍数（当前为 ${value}）`)
+  }
+  return value
+}
+
 /**
  * Pure capture function: projects a `Stage3DScene` from the chosen camera or saved shot into fresh,
  * independent `ProjectLayer[]` ready for a standard Studio `layout` canvas — without mutating the 3D master scene.
  */
 export function captureStageToLayout(scene: Stage3DScene, options: StageCaptureOptions): StageCaptureResult {
-  const targetWidth = Math.max(64, Math.round(options.width ?? scene.width))
-  const targetHeight = Math.max(64, Math.round(options.height ?? scene.height))
+  const targetWidth = assertValidStageDimension(options.width ?? scene.width, '画面宽度')
+  const targetHeight = assertValidStageDimension(options.height ?? scene.height, '画面高度')
 
   let selectedShot: StageShot | undefined
   if (options.shotId) {

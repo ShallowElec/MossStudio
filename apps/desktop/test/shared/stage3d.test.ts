@@ -271,4 +271,55 @@ describe('shared/stage3d projection, Three.js parity, and capture', () => {
     const captured = captureStageToLayout(promoted, { stageId: 'stage-promoted' })
     expect(stageCaptureOriginSchema.safeParse(captured.capturedFrom).success).toBe(true)
   })
+
+  it('rejects non-multiple-of-16 dimensions and duplicate entity or shot IDs', () => {
+    const badSize = { ...createDefaultStageScene(1024, 1536), width: 1001, height: 777 }
+    expect(stage3DSceneSchema.safeParse(badSize).success).toBe(false)
+    expect(() => captureStageToLayout(badSize, { stageId: 'stage-bad-size' })).toThrow(/16 的倍数/)
+    expect(() => captureStageToLayout(createDefaultStageScene(1024, 1536), { stageId: 'stage-bad-opt', width: 1001 })).toThrow(/16 的倍数/)
+
+    const dupEntityScene = twoEntityScene(1024, 1536)
+    dupEntityScene.entities.push({ ...dupEntityScene.entities[0]!, label: '重复角色' })
+    expect(stage3DSceneSchema.safeParse(dupEntityScene).success).toBe(false)
+    expect(() => projectStage3D(dupEntityScene)).toThrow(/重复/)
+
+    const dupShotScene = twoEntityScene(1024, 1536)
+    dupShotScene.shots.push({ ...dupShotScene.shots[0]!, name: '重复书签' })
+    expect(stage3DSceneSchema.safeParse(dupShotScene).success).toBe(false)
+  })
+
+  it('preserves anatomical OpenPose18 left/right orientation for front and rear views and continuous depth order at orbit=0', () => {
+    const front = createDefaultStageScene(1024, 1536)
+    const frontPose = projectStage3D(front).entities['entity-char-1']!.skeleton!.openPose18.keypoints
+    // Facing viewer: anatomical right (indices 2, 8, 14, 16) is on viewer screen-left (< 512),
+    // anatomical left (indices 5, 11, 15, 17) is on viewer screen-right (> 512).
+    expect(frontPose[2]!.x).toBeLessThan(frontPose[5]!.x)
+    expect(frontPose[8]!.x).toBeLessThan(frontPose[11]!.x)
+    expect(frontPose[14]!.x).toBeLessThan(frontPose[15]!.x)
+    expect(frontPose[16]!.x).toBeLessThan(frontPose[17]!.x)
+    expect(frontPose[2]!.x).toBeLessThan(512)
+    expect(frontPose[5]!.x).toBeGreaterThan(512)
+
+    // Turned 180° away from viewer: anatomical right moves to viewer screen-right (> 512).
+    const backFacing: Stage3DScene = {
+      ...front,
+      entities: front.entities.map((e) => ({ ...e, body: { anchor: 'world', z: 1.4, thickness: 0.45, yaw: 180 } })),
+    }
+    const backPose = projectStage3D(backFacing).entities['entity-char-1']!.skeleton!.openPose18.keypoints
+    expect(backPose[2]!.x).toBeGreaterThan(backPose[5]!.x)
+    expect(backPose[8]!.x).toBeGreaterThan(backPose[11]!.x)
+
+    // Depth sort is continuous between orbit=0° and orbit=0.01° (farther entity always first).
+    const depthScene: Stage3DScene = {
+      ...front,
+      entities: [
+        { ...front.entities[0]!, id: 'near', body: { anchor: 'world', z: 1.0, thickness: 0.45, yaw: 0 } },
+        { ...front.entities[0]!, id: 'far', body: { anchor: 'world', z: 2.5, thickness: 0.45, yaw: 0 } },
+      ],
+    }
+    const atZero = projectStage3D(depthScene, undefined, { orbit: 0 }).order
+    const atEps = projectStage3D(depthScene, undefined, { orbit: 0.01 }).order
+    expect(atZero).toEqual(['far', 'near'])
+    expect(atEps).toEqual(['far', 'near'])
+  })
 })
