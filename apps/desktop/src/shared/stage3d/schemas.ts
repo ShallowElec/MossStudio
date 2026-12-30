@@ -96,16 +96,50 @@ export const stageShotSchema = z.strictObject({
   note: z.string().max(400).optional(),
 })
 
-export const stage3DSceneSchema = z.strictObject({
-  version: z.literal(1),
-  revision: z.number().int().min(1),
-  width: z.number().int().min(64).max(8192),
-  height: z.number().int().min(64).max(8192),
-  horizonY: z.number().finite().min(0).max(8192).optional(),
-  camera: stageCameraSchema,
-  entities: z.array(stageEntitySchema).max(200),
-  shots: z.array(stageShotSchema).max(64),
-})
+const stageDimensionSchema = z
+  .number()
+  .int()
+  .min(64)
+  .max(8192)
+  .refine((value) => value % 16 === 0, { message: '画布尺寸需要是 16 的倍数' })
+
+export const stage3DSceneSchema = z
+  .strictObject({
+    version: z.literal(1),
+    revision: z.number().int().min(1),
+    width: stageDimensionSchema,
+    height: stageDimensionSchema,
+    horizonY: z.number().finite().min(0).max(8192).optional(),
+    camera: stageCameraSchema,
+    entities: z.array(stageEntitySchema).max(200),
+    shots: z.array(stageShotSchema).max(64),
+  })
+  .superRefine((scene, ctx) => {
+    const entityIds = new Set<string>()
+    scene.entities.forEach((entity, index) => {
+      if (entityIds.has(entity.id)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['entities', index, 'id'],
+          message: `存在重复的舞台实体 ID：${entity.id}`,
+        })
+      } else {
+        entityIds.add(entity.id)
+      }
+    })
+    const shotIds = new Set<string>()
+    scene.shots.forEach((shot, index) => {
+      if (shotIds.has(shot.id)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['shots', index, 'id'],
+          message: `存在重复的机位书签 ID：${shot.id}`,
+        })
+      } else {
+        shotIds.add(shot.id)
+      }
+    })
+  })
 
 export const stageCaptureOriginSchema = z.strictObject({
   stageId: z.string().min(1).max(120),
