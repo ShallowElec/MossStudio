@@ -39,7 +39,6 @@ describe('project home', () => {
     await expect.poll(() => page.getByRole('heading', { name: '和 MOSS 一起创造' }).isVisible()).toBe(true)
     await expect.poll(() => page.getByText('从生成声音和图像，到视频理解与实时对话，用 MOSS API 实现你的创意。').isVisible()).toBe(true)
     await expect.poll(() => page.getByRole('textbox', { name: '给 Moss Bot 的消息' }).isVisible()).toBe(true)
-    await expect.poll(() => page.getByRole('button', { name: '打开对话「Moss Bot」' }).isVisible()).toBe(true)
     await expect.poll(() => page.getByRole('button', { name: '打开「海边的灯塔」' }).isVisible()).toBe(true)
     await expect.poll(() => page.getByRole('button', { name: '配置全局 API' }).isVisible()).toBe(true)
     await expect.poll(() => page.getByRole('button', { name: '前往 MOSI 平台' }).isVisible()).toBe(true)
@@ -51,6 +50,7 @@ describe('project home', () => {
     const contentBefore = await page.locator('[data-home-content]').boundingBox()
     await historyToggle.click()
     await expect.poll(() => page.getByRole('complementary', { name: '对话历史' }).isVisible()).toBe(true)
+    await expect.poll(() => page.getByRole('button', { name: '打开对话「Moss Bot」' }).isVisible()).toBe(true)
     const historyBounds = await page.getByRole('complementary', { name: '对话历史' }).boundingBox()
     const contentAfter = await page.locator('[data-home-content]').boundingBox()
     expect(historyBounds).not.toBeNull()
@@ -67,7 +67,7 @@ describe('project home', () => {
 
     await page.getByRole('button', { name: '创作参考' }).click()
     const reference = page.getByRole('dialog', { name: '创作参考小窗' })
-    await expect.poll(() => reference.getByText('视觉重心').isVisible()).toBe(true)
+    await expect.poll(() => reference.getByRole('heading', { name: '先找到画面的视觉重心' }).isVisible()).toBe(true)
     await reference.getByRole('button', { name: '关闭参考小窗' }).click()
     await expect.poll(() => reference.count()).toBe(0)
 
@@ -87,6 +87,7 @@ describe('project home', () => {
     })
     await app.start()
 
+    await page.getByRole('button', { name: '历史会话' }).click()
     await page.getByRole('button', { name: '新对话' }).click()
     const created = page.locator('[data-home-conversation^="th_home_"]')
     await expect.poll(() => created.count()).toBe(1)
@@ -135,16 +136,19 @@ describe('project home', () => {
 
     const scope = page.getByRole('combobox', { name: '对话范围' })
     await scope.selectOption('project:scope-demo')
+    await page.getByRole('button', { name: '历史会话' }).click()
     await expect.poll(() => page.locator('[data-home-conversation="th_home_2"]').getAttribute('aria-pressed')).toBe('true')
     await expect
       .poll(() => page.evaluate(() => window.__mock.state.mossBot.threads.find((thread) => thread.id === 'th_home_2')?.scope))
       .toEqual({ type: 'project', projectId: 'scope-demo' })
+    await page.getByRole('button', { name: '关闭历史会话' }).click()
     await page.getByRole('combobox', { name: '当前对话模型' }).selectOption('scope-provider')
     await expect
       .poll(() => page.evaluate(() => window.__mock.state.mossBot.threads.find((thread) => thread.id === 'th_home_2')?.providerId))
       .toBe('scope-provider')
 
     await scope.selectOption('global')
+    await page.getByRole('button', { name: '历史会话' }).click()
     await expect.poll(() => page.locator('[data-home-conversation="th_home_3"]').getAttribute('aria-pressed')).toBe('true')
     const scopes = await page.evaluate(() =>
       window.__mock.state.mossBot.threads.filter((thread) => thread.role === 'concierge').map((thread) => thread.scope?.type ?? 'global'),
@@ -176,8 +180,10 @@ describe('project home', () => {
     })
     await app.start()
 
+    await page.getByRole('button', { name: '历史会话' }).click()
     await page.getByRole('button', { name: '新对话' }).click()
     await expect.poll(() => page.locator('[data-home-conversation^="th_home_"]').getAttribute('aria-pressed')).toBe('true')
+    await page.getByRole('button', { name: '关闭历史会话' }).click()
     await page.getByRole('button', { name: '添加参考图' }).click()
     await expect.poll(() => page.getByAltText('reference.png').isVisible()).toBe(true)
     await page.getByRole('textbox', { name: '给 Moss Bot 的消息' }).fill('帮我构思一张海边灯塔海报')

@@ -120,10 +120,35 @@
     if (style.visibility === 'hidden' || style.display === 'none' || style.display === 'contents') return false
     const rect = element.getBoundingClientRect()
     if (rect.width < 1 || rect.height < 1) return false
-    if (rect.bottom <= 0 || rect.right <= 0 || rect.top >= innerHeight || rect.left >= innerWidth) return false
-    // Hidden ancestors (display:none parents give zero rects already); opacity 0 subtrees.
+    let left = Math.max(0, rect.left)
+    let top = Math.max(0, rect.top)
+    let right = Math.min(innerWidth, rect.right)
+    let bottom = Math.min(innerHeight, rect.bottom)
+    if (right <= left || bottom <= top) return false
+    // Hidden ancestors (display:none parents give zero rects already); opacity 0 and overflow-clipped subtrees.
+    let fixed = style.position === 'fixed'
     for (let node = element; node && node !== document.documentElement; node = node.parentElement) {
-      if (parseFloat(getComputedStyle(node).opacity) === 0) return false
+      const nodeStyle = getComputedStyle(node)
+      if (parseFloat(nodeStyle.opacity) === 0) return false
+      if (node !== element && !fixed) {
+        const ox = nodeStyle.overflowX
+        const oy = nodeStyle.overflowY
+        const clipX = ox === 'hidden' || ox === 'clip' || ox === 'scroll' || ox === 'auto'
+        const clipY = oy === 'hidden' || oy === 'clip' || oy === 'scroll' || oy === 'auto'
+        if (clipX || clipY) {
+          const clip = node.getBoundingClientRect()
+          if (clipX) {
+            left = Math.max(left, clip.left)
+            right = Math.min(right, clip.right)
+          }
+          if (clipY) {
+            top = Math.max(top, clip.top)
+            bottom = Math.min(bottom, clip.bottom)
+          }
+          if (right <= left || bottom <= top) return false
+        }
+      }
+      if (nodeStyle.position === 'fixed') fixed = true
     }
     return true
   }

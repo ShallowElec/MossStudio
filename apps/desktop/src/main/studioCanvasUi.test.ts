@@ -50,7 +50,7 @@ export async function runStudioCanvasUiTests(): Promise<void> {
   mock(Ipc.hostsList, [])
 
   // Past first-run setup, so the shell shows the Studio instead of /setup.
-  updateSettings({ onboardingState: 'completed' })
+  updateSettings({ onboardingState: 'completed', diagnosticsConsentAsked: true })
   const win = createAppWindow('studio', false)
   win.webContents.setBackgroundThrottling(false)
   await new Promise<void>((resolve, reject) => {
@@ -70,6 +70,7 @@ export async function runStudioCanvasUiTests(): Promise<void> {
   }
 
   try {
+    await evaluate("window.location.hash = '#/studio'")
     await waitFor("Boolean(document.querySelector('.studio-workbench'))")
     // A new project starts with one blank canvas, ready for a description.
     await waitFor('Boolean(document.querySelector(\'article[aria-label^="画面 1"]\'))')

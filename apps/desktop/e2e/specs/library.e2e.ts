@@ -100,7 +100,8 @@ describe('library', () => {
     await expect.poll(() => page.getByRole('textbox', { name: '描述', exact: true }).inputValue()).toBe('雨夜街道')
     // The new canvas is the selected one, with the image's seed kept.
     expect(await page.locator('article[data-canvas-card][aria-current="true"]').count()).toBe(1)
-    await page.getByRole('button', { name: /高级/ }).click()
+    await page.locator('[data-settings-summary]').click()
+    await page.getByRole('button', { name: /高级设置/ }).click()
     await expect.poll(() => page.getByRole('textbox', { name: '种子' }).inputValue()).toBe('1001')
   })
 

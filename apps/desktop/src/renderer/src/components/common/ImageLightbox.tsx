@@ -70,7 +70,7 @@ function PictureView({ picture, step }: { picture: Picture; step: (offset: numbe
   const toast = useToast(),
     pictures = usePictureActions(previewError)
   const data = isRasterData(picture.path),
-    artwork = !data && picture.artwork
+    artwork = Boolean(!data && picture.artwork)
   useEffect(() => {
     if (!copied) return
     const timer = window.setTimeout(() => setCopied(false), 1600)

@@ -143,7 +143,7 @@ describe('Models page', () => {
     expect(container.textContent).toContain('下载')
     expect(container.textContent).not.toContain('未下载')
     expect(container.textContent).not.toContain('实例详情')
-    expect(container.textContent).not.toContain('本机')
+    expect(container.querySelector('[aria-label="模型所在的电脑"]')).toBeNull()
   })
 
   it('queues the whole model from the primary action', async () => {

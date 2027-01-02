@@ -131,7 +131,7 @@ export function MenuItem({
       {hint ? (
         <>
           {' '}
-          <span className="shrink-0 text-caption text-ink-2">{hint}</span>
+          <span className={cn('shrink-0 text-caption', selected ? 'text-ink' : 'text-ink-2')}>{hint}</span>
         </>
       ) : null}
     </button>

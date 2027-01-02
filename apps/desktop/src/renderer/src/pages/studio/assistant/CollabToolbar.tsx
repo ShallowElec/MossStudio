@@ -45,7 +45,9 @@ export const PROFILE_ORDER: readonly ToolProfileId[] = [
 ]
 
 /** The packs the 精简 profile exposes: the board, models, pictures and the runtime, without GBC, comics or training. */
-export const COMPACT_PACKS: readonly CapabilityId[] = COMPACT_PROFILE_PACKS.filter((id) => id !== 'remote.hosts')
+export const COMPACT_PACKS: readonly CapabilityId[] = COMPACT_PROFILE_PACKS.filter(
+  (id) => id !== 'remote.hosts' && id !== 'system.feedback',
+)
 
 export const MOSS_STANDARD_PACKS: readonly CapabilityId[] = MOSS_STANDARD_PROFILE_PACKS.filter((id) => id !== 'remote.hosts')
 export const MOSS_LAYOUT_PACKS: readonly CapabilityId[] = MOSS_LAYOUT_PROFILE_PACKS.filter((id) => id !== 'remote.hosts')

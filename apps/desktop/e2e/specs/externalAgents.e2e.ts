@@ -334,6 +334,7 @@ describe('Worker 远程主机 on', () => {
       window.__mock.state.projects[0]!.canvases[0]!.sampling = { sampler: 'euler', shift: 4, stepCache: 'off', cfgTruncation: 0 }
     })
     await app.start()
+    await page.locator('[data-settings-summary]').click()
     await page
       .getByRole('button', { name: /高级设置/ })
       .first()
@@ -420,6 +421,7 @@ describe('Worker 远程主机 on', () => {
     await expect.poll(() => picker.textContent()).not.toContain('INT8')
     // 画面 2 has its own model on the Worker too, and keeps it.
     await page.locator('article[data-canvas-card="c2"] header button').first().click()
+    await page.locator('[data-settings-summary]').click()
     await expect.poll(() => picker.textContent()).toContain('INT8')
     await page.locator('[data-studio-generate]').click()
     await expect

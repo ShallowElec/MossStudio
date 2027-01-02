@@ -85,11 +85,11 @@ describe('settings', () => {
     })
     await page.getByRole('switch', { name: '训练' }).click()
     await expect.poll(() => rail.getByRole('button', { name: '训练' }).count()).toBe(0)
-    // Its route is gone too: an old link falls back to 创作.
+    // Its route is gone too: an old link falls back to the home page.
     await page.evaluate(() => {
       window.location.hash = '#/training'
     })
-    await expect.poll(() => page.locator('[data-page="/studio"]:not(.hidden)').count()).toBe(1)
+    await expect.poll(() => page.locator('[data-page="/home"]:not(.hidden)').count()).toBe(1)
   })
 
   it('turning 远程主机 on shows remote machines in 设备与引擎 and the 模型 location switcher', async () => {

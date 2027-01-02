@@ -183,7 +183,7 @@ describe('Moss Bot unified three-column board and dialogue', () => {
     await expect.poll(() => app.calls('moss-bot:agent-mode-set').then((calls) => calls.at(-1))).toEqual({ mode: 'standard' })
     await expect.poll(() => chat.textContent()).toContain('wish is all you need')
 
-    await page.setViewportSize({ width: 560, height: 480 })
+    await app.resize(560, 480)
     const actionButtons = await chat
       .locator('[data-moss-bot-composer-actions] button:visible')
       .evaluateAll((buttons) =>

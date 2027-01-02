@@ -113,7 +113,7 @@ describe('studio', () => {
     await page.getByRole('textbox', { name: 'MOSS API Key' }).fill('fixture-key')
     await page.getByRole('button', { name: '保存密钥' }).click()
     await expect.poll(() => page.getByText('密钥已保存').isVisible()).toBe(true)
-    await page.getByRole('link', { name: '创作', exact: true }).click()
+    await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '创作' }).click()
     await openStudio(page)
     await describeCanvas(page, '海边的灯塔')
     const generate = page.getByRole('button', { name: '用 MOSS Image API 生成' })
@@ -129,7 +129,17 @@ describe('studio', () => {
       height: 1024,
       promptEnhance: false,
     })
-    await expect.poll(() => page.locator('[data-canvas-card]').count()).toBe(2)
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          window.__mock.state.projects[0]?.canvases.map((canvas) => ({ kind: canvas.kind, hasJob: Boolean(canvas.jobId) })),
+        ),
+      )
+      .toEqual([
+        { kind: 'layout', hasJob: false },
+        { kind: 'result', hasJob: true },
+      ])
+    expect(await page.locator('[data-canvas-card]').count()).toBe(1)
   })
 
   it('offers seven shapes and a pixel tier, and sends the size they make', async () => {
@@ -161,7 +171,7 @@ describe('studio', () => {
     await openStudio(page)
     await describeCanvas(page, 'a red bicycle')
     await page.locator('[data-settings-summary]').click()
-    await page.getByRole('button', { name: /高级/ }).click()
+    await page.getByRole('button', { name: /高级设置/ }).click()
     await page.getByRole('textbox', { name: '种子' }).fill('1234')
     // Typing a seed locks it.
     const unlock = page.getByRole('button', { name: '解锁种子（每次随机）' })
@@ -471,25 +481,27 @@ describe('studio', () => {
   it('creates, copies, orders and deletes prompt layers from the content panel', async () => {
     const page = await app.open({ scenario: 'ready', route: '/studio', theme: 'light' })
     await openStudio(page)
+    const sidebar = page.locator('aside[aria-label="生成设置"]')
+    const actions = sidebar.locator('[data-layer-actions]')
     const panel = page.getByRole('region', { name: '提示词图层' })
     const rows = panel.locator('[data-layer-id]')
     await expect.poll(() => panel.isVisible()).toBe(true)
     await expect.poll(() => rows.count()).toBe(0)
 
-    await panel.getByRole('button', { name: '新建图层', exact: true }).click()
+    await actions.getByRole('button', { name: '新建图层', exact: true }).click()
     await expect.poll(() => rows.count()).toBe(1)
     const originalId = await rows.first().getAttribute('data-layer-id')
-    await panel.getByRole('button', { name: '复制', exact: true }).click()
+    await actions.getByRole('button', { name: '复制', exact: true }).click()
     await expect.poll(() => rows.count()).toBe(2)
     expect(await rows.first().getAttribute('data-layer-id')).not.toBe(originalId)
     expect(await rows.nth(1).getAttribute('data-layer-id')).toBe(originalId)
 
     await rows.nth(1).locator('[data-layer-select]').click()
-    await panel.getByRole('group', { name: '区域类型' }).getByRole('button', { name: '文字' }).click()
+    await sidebar.getByRole('group', { name: '区域类型' }).getByRole('button', { name: '文字' }).click()
     expect(await rows.nth(0).getAttribute('data-layer-kind')).toBe('object')
     expect(await rows.nth(1).getAttribute('data-layer-kind')).toBe('text')
 
-    await panel.getByRole('button', { name: '删除', exact: true }).first().click()
+    await actions.getByRole('button', { name: '删除', exact: true }).click()
     const confirm = page.getByRole('dialog', { name: '删除这个图层？' })
     await expect.poll(() => confirm.isVisible()).toBe(true)
     await confirm.getByRole('button', { name: '删除图层', exact: true }).click()

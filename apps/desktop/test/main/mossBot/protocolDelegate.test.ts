@@ -19,7 +19,7 @@ import {
   setMossBotPermissionModeState,
   setMossBotSelfEditState,
 } from '@main/mossBot/stateStore'
-import { updateSettings } from '@main/services/settings'
+import { updateExternalAgentPolicy, updateSettings } from '@main/services/settings'
 import * as supervisor from '@main/services/supervisor'
 import type { JobRecord } from '@shared/types'
 import { useTempDataRoot } from '../../helpers/tempDir'
@@ -166,7 +166,13 @@ it('serves gated tools, versioned discovery and a redacted runtime over authenti
     })
     expect(result.content[0].text).not.toContain(secret)
     expect(result.content[0].text).not.toMatch(/apiKey|ompPath|providerId/)
+    // Under the default confirm policy without an approval handler, mutating bot.agent.run is denied.
+    const denied = await request('tools/call', { name: 'bot__agent__run', arguments: { prompt: 'draw', wait: false } })
+    expect(denied.isError).toBe(true)
+    expect(prompt).not.toHaveBeenCalled()
+    updateExternalAgentPolicy({ permissionMode: 'auto' })
     const run = await request('tools/call', { name: 'bot__agent__run', arguments: { prompt: 'draw', wait: false } })
+    expect(run.isError).toBe(false)
     const { taskId } = JSON.parse(run.content[0].text)
     await vi.waitFor(() => expect(prompt).toHaveBeenCalledOnce())
     host.onTextDelta!(`working ${secret.slice(0, 10)}`)

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import type { GalleryItem, GpuInventorySnapshot, ManagedHost, ProjectCanvas, ProjectLayer } from '@shared/types'
 import { normalizeCanvasAdapters } from '@shared/adapters'
 import { cliGpuUuids, generationGpus } from '@shared/bundleFit'
@@ -197,6 +197,7 @@ const EXTERNAL_TOAST = { key: 'external-agent' }
 const PREPARING_BLOCKERS = new Set<Blocker['id']>(['model-none', 'model-incomplete', 'engine'])
 export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JSX.Element {
   const toast = useToast()
+  const location = useLocation()
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
   const requestedProjectId = searchParams.get('project')
@@ -244,16 +245,17 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
       })
   }, [navigate, newProject, notifyError, openProjectById, projectLaunchKey, projectLoaded, requestedProjectId, shown])
   const [edit, setEdit] = useState<{ path: string; session: number } | null>(null)
+  const onStudioRoute = location.pathname === '/studio' || location.pathname === '/moss-bot'
   const openEdit = useCallback((path: string) => setEdit({ path, session: project.sessionKey }), [project.sessionKey])
   useEffect(() => {
-    if (!shown || settings?.externalImageEditEnabled !== true) setEdit(null)
-  }, [shown, settings?.externalImageEditEnabled])
+    if (!shown || !onStudioRoute || settings?.externalImageEditEnabled !== true) setEdit(null)
+  }, [shown, onStudioRoute, settings?.externalImageEditEnabled])
   const selected = project.selectedCanvas
 
   const [mossApiConfigured, setMossApiConfigured] = useState<boolean | null>(null)
   const [mossApiStatusError, setMossApiStatusError] = useState<string | null>(null)
   useEffect(() => {
-    if (!shown) return
+    if (!shown || !onStudioRoute) return
     let active = true
     void call<{ hasKey: boolean }>(Ipc.modelApiMossStatus)
       .then(({ hasKey }) => {
@@ -269,7 +271,7 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
     return () => {
       active = false
     }
-  }, [shown])
+  }, [shown, onStudioRoute])
 
   const [savedBundleId, setPreferredBundleId] = useState<string | null>(() => readStorage(BUNDLE_KEY))
   const preferredBundleId = savedBundleId ?? settings?.onboardingModelId ?? null
@@ -1712,7 +1714,7 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
             <div aria-hidden="true" className="studio-notebook-spine pointer-events-none absolute inset-y-0 right-0 z-10 w-8" />
           </>
         ) : null}
-        {shown && settings?.externalImageEditEnabled === true && edit?.session === project.sessionKey && (
+        {shown && onStudioRoute && settings?.externalImageEditEnabled === true && edit?.session === project.sessionKey && (
           <ImageEditDialog key={edit.path} path={edit.path} project={project} onClose={() => setEdit(null)} />
         )}
         <Board

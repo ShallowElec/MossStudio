@@ -69,7 +69,7 @@ it('never accepts client approval or reuses client ids, and hashes the returned 
   }
 })
 
-it('serves authenticated loopback discovery, six resources and two prompts', async () => {
+it('serves authenticated loopback discovery, seven resources and two prompts', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'moss-mcp-'))
   const dispatcher = createMainCapabilityDispatcher({
     mainHandlers: createBuiltinMainHandlers(),
@@ -88,8 +88,9 @@ it('serves authenticated loopback discovery, six resources and two prompts', asy
         body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params: {} }),
       })
     expect((await request('ping', 'invalid')).status).toBe(401)
-    const resources = (await (await request('resources/list')).json()) as { result: { resources: unknown[] } }
-    expect(resources.result.resources).toHaveLength(6)
+    const resources = (await (await request('resources/list')).json()) as { result: { resources: Array<{ uri: string }> } }
+    expect(resources.result.resources).toHaveLength(7)
+    expect(resources.result.resources.map((item) => item.uri)).toContain('mossstudio://skill/stage3d')
     const prompts = (await (await request('prompts/list')).json()) as { result: { prompts: unknown[] } }
     expect(prompts.result.prompts).toHaveLength(2)
     const tools = (await (await request('tools/list')).json()) as { result: { tools: Array<{ name: string }> } }
@@ -321,7 +322,7 @@ describe('MCP server: who may connect and what they may call', () => {
         })
       ).result
       expect(called.isError).toBe(false)
-      expect(JSON.parse(called.content![0]!.text)).toEqual({ reported: true, receiptId: 'mcp-1', deduplicated: false })
+      expect(JSON.parse(called.content![0]!.text)).toEqual({ hints: [], reported: true, receiptId: 'mcp-1', deduplicated: false })
     } finally {
       await server.stop()
       await rm(dir, { recursive: true, force: true })

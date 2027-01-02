@@ -86,6 +86,7 @@ describe('studio on a 兼容模式 (Vulkan) engine', () => {
     await menu.waitFor()
     expect(await menu.getByRole('menuitem').allTextContents()).toEqual([
       '新建画面',
+      '新建 3D 场景',
       '新建风格',
       '一组同风格的图',
       '导入图片…',

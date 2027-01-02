@@ -268,7 +268,7 @@ describe('collab panel helpers', () => {
   })
 
   it('lists every built-in pack and turns pack ticks into a custom profile starting from what the mode showed', () => {
-    expect(listPackRows()).toHaveLength(18)
+    expect(listPackRows()).toHaveLength(19)
     expect(COMPACT_PACKS).toContain('bot.agent')
     expect(listPackRows(true).map((row) => row.id)).toContain('image.edit')
     expect(listPackRows().map((row) => row.id)).not.toContain('image.edit')
@@ -277,7 +277,10 @@ describe('collab panel helpers', () => {
     expect(listPackRows().map((row) => row.id)).toContain('remote.hosts')
     expect(listPackRows().map((row) => row.id)).toContain('skill.moss.standard')
     expect(listPackRows().map((row) => row.id)).toContain('skill.moss.layout')
+    expect(listPackRows().map((row) => row.id)).toContain('skill.moss.stage3d')
     expect(effectivePacks({ mode: 'compact', packs: [] })).toEqual(COMPACT_PACKS)
+    expect(effectivePacks({ mode: 'compact', packs: [] })).not.toContain('system.feedback')
+    expect(effectivePacks({ mode: 'compact', packs: [] }, false, true).filter((id) => id === 'system.feedback')).toHaveLength(1)
     for (const mode of ['compact', 'atomic', 'proposal-only'] as const) {
       expect(effectivePacks({ mode, packs: [] }), mode).not.toContain('skill.moss.standard')
       expect(effectivePacks({ mode, packs: [] }), mode).not.toContain('skill.moss.layout')

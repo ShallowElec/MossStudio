@@ -332,7 +332,7 @@ export function HomePage(): React.JSX.Element {
               {needsProvider ? (
                 <span
                   aria-hidden="true"
-                  className="pointer-events-none absolute -inset-1 rounded-[26px] ring-1 ring-danger/35 motion-safe:animate-[pulse_5s_ease-in-out_infinite] motion-reduce:animate-none"
+                  className="pointer-events-none absolute -inset-1 rounded-[26px] bg-danger-soft motion-safe:animate-[pulse_5s_ease-in-out_infinite] motion-reduce:animate-none"
                 />
               ) : null}
               <Card tone="surface" className="relative z-10 flex flex-col gap-3 rounded-2xl p-3 sm:p-4">

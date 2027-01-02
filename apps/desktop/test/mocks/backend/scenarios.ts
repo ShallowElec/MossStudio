@@ -563,7 +563,7 @@ export function scenario(name: ScenarioName = 'ready', patch: Partial<MockBacken
     }),
     /** Moss Bot unified three-column board with a real Studio project, sticky notes, lessons, and a distilled draft skill. */
     mossBot: () => ({
-      settings: settingsFixture({ onboardingState: 'completed', mossBotEnabled: true }),
+      settings: scenarioSettings({ onboardingState: 'completed', mossBotEnabled: true }),
       aiProviders: [
         aiProviderFixture({ id: 'ds-flash', kind: 'openai', name: 'DeepSeek Flash', model: 'deepseek-flash' }),
         aiProviderFixture({ id: 'claude', kind: 'anthropic', name: 'Anthropic', model: 'claude-sonnet-4-5' }),
