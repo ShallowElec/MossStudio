@@ -115,6 +115,18 @@ describe('real Electron functional tests: unified external agent controls & Stud
     await expect
       .poll(() => app.calls<{ path: string }>(Ipc.galleryCopyImage))
       .toEqual([{ path: '/fixture/outputs/B.png' }, { path: '/fixture/outputs/B.png' }, { path: '/fixture/outputs/B.png' }])
+
+    // 4. Board Ctrl+C -> B.png (preserves resultShown rather than falling back to outputs[0])
+    await card.locator('[data-card-body]').click()
+    await page.keyboard.press('Control+c')
+    await expect
+      .poll(() => app.calls<{ path: string }>(Ipc.galleryCopyImage))
+      .toEqual([
+        { path: '/fixture/outputs/B.png' },
+        { path: '/fixture/outputs/B.png' },
+        { path: '/fixture/outputs/B.png' },
+        { path: '/fixture/outputs/B.png' },
+      ])
   })
 
   it('copies generated artwork even when a full-canvas region covers the card, and unifies OutputViewer Ctrl+C + ImageLightbox handoff', async () => {

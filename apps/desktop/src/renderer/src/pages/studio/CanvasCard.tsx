@@ -394,7 +394,7 @@ function CanvasCardView(props: CanvasCardProps): React.JSX.Element {
                   className={cn('size-6', !selected && 'opacity-0 focus-visible:opacity-100 [article:hover_&]:opacity-100')}
                   onClick={() => {
                     const imgEl = body.current?.querySelector<HTMLImageElement>('img') ?? null
-                    void pictures.copy(face.path, { artwork: face === current, image: imgEl }).then((done) => {
+                    void pictures.copy(face.path, { artwork: face === current || face === image, image: imgEl }).then((done) => {
                       if (!done) return
                       setCopiedFace(true)
                       toast.push('已复制图片', 'success')
@@ -410,7 +410,7 @@ function CanvasCardView(props: CanvasCardProps): React.JSX.Element {
                 onClick={() => {
                   const frame = face === preview && visibleFrame.current?.path === preview.path ? visibleFrame.current : face
                   const gallery = face === current ? outputs.map(({ path }) => ({ path, artwork: true, title: canvas.title })) : undefined
-                  openImagePreview({ ...frame, title: canvas.title, gallery })
+                  openImagePreview({ ...frame, artwork: face === current || face === image, title: canvas.title, gallery })
                 }}
               >
                 <ZoomIn className="size-4" strokeWidth={1.6} />

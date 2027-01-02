@@ -8,7 +8,7 @@ import type {
   ProjectLayer,
   ProjectLayerKind,
 } from '@shared/types'
-import { cn } from '../../components/ui'
+import { cn, useToast } from '../../components/ui'
 import {
   CARD_HEADER,
   boardBounds,
@@ -465,6 +465,7 @@ export function Board(props: BoardProps): React.JSX.Element {
     if (at.x >= rect.x && at.x <= rect.x + rect.w && at.y >= rect.y && at.y <= rect.y + rect.h) return
     latest.current.onPinRun(run.id, { x: at.x - cardWidth(run) / 2, y: at.y - CARD_HEADER / 2 })
   })
+  const toast = useToast()
   const pictures = usePictureActions()
   const dragOutRef = useRef((path: string) => pictures.dragOut([path]))
   dragOutRef.current = (path: string) => pictures.dragOut([path])
@@ -643,6 +644,11 @@ export function Board(props: BoardProps): React.JSX.Element {
       const ids = readingOrder(onBoard).map((canvas) => canvas.id)
       setGroup(ids)
       if (ids[0] && !ids.includes(props.selectedCanvasId ?? '')) props.onSelectCanvas(ids[0])
+      return
+    }
+    if ((event.ctrlKey || event.metaKey) && key === 'c' && !event.altKey && !event.shiftKey) {
+      if (event.repeat || window.getSelection()?.toString()) return
+      if (copySelectedPictureRef.current()) event.preventDefault()
       return
     }
     if (event.ctrlKey || event.metaKey || event.altKey) return
@@ -995,15 +1001,27 @@ export function Board(props: BoardProps): React.JSX.Element {
     return [...entries, { gap: true }]
   }
 
-  /** Generated artwork path currently shown on a layout/result card (imported image cards stay preview-only). */
+  /** Picture path currently shown on a card (generated output or imported project asset). */
   const [resultShown, setResultShown] = useState<Record<string, number>>({})
   const cardArtworkPath = (canvas: ProjectCanvas, run: ProjectCanvas, item: StripItem | undefined): string | undefined => {
     if (item?.path) return item.path
+    if (canvas.kind === 'image') return canvas.imagePath
     if (canvas.kind !== 'result') return undefined
     const outputs = run.outputs?.length ? run.outputs : canvas.outputs
     if (!outputs?.length) return undefined
     const index = Math.min(resultShown[canvas.id] ?? 0, outputs.length - 1)
     return outputs[index]?.path
+  }
+  const copySelectedPictureRef = useRef<() => boolean>(() => false)
+  copySelectedPictureRef.current = () => {
+    if (multi || !selected) return false
+    const { run, item } = shownOf(selected)
+    const path = cardArtworkPath(selected, run, item)
+    if (!path) return false
+    void pictures.copy(path).then((done) => {
+      if (done) toast.push('已复制图片', 'success')
+    })
+    return true
   }
 
   /** A card's menu, the same under its ⋯ and on right-click. */

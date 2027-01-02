@@ -346,12 +346,25 @@ describe('studio board', () => {
     await page.mouse.click(picture.x, picture.y, { button: 'right' })
     const menu = page.getByRole('menu', { name: '线稿 操作' })
     await menu.waitFor()
-    expect(await menu.getByRole('menuitem').allTextContents()).toEqual(['用作起始图', '放大', '复制', '删除'])
+    expect(await menu.getByRole('menuitem').allTextContents()).toEqual([
+      '复制图片',
+      '另存为…',
+      '在文件夹中显示',
+      '用作起始图',
+      '放大',
+      '复制',
+      '删除',
+    ])
     // The card is selected, as with a click.
     expect(await page.locator('article[data-canvas-card="img-2"]').getAttribute('aria-current')).toBe('true')
     await app.screenshot('board-card-menu-light')
-    await menu.getByRole('menuitem', { name: '复制' }).click()
+    await menu.getByRole('menuitem', { name: '复制', exact: true }).click()
     await expect.poll(() => page.locator('article[data-canvas-kind="image"]').count()).toBe(3)
+    // Ctrl+C on an imported image card copies its project asset path natively.
+    await page.keyboard.press('Control+c')
+    await expect
+      .poll(() => app.calls<{ path: string }>('gallery:copy-image'))
+      .toEqual([{ path: '/fixture/projects/project-1/assets/lines-800x1280.png' }])
 
     await page.locator('article[data-canvas-card="canvas-1"]').hover()
     const chip = await center(page, '[data-wire-chip="input:canvas-1:init:"]')
