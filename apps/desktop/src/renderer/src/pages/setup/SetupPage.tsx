@@ -258,10 +258,19 @@ export function SetupPage(): React.JSX.Element {
     vae: shared.find((model) => model.role === 'vae')?.id,
   }
   const [leaving, setLeaving] = useState(false)
+  const leavingRef = useRef(false)
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
   const [hostForm, setHostForm] = useState<HostForm | null>(null)
   const space = setupSpaceLabel(view)
 
   async function leave(state: Settings['onboardingState'], to: string): Promise<void> {
+    leavingRef.current = true
     setLeaving(true)
     try {
       if (state === 'dismissed') {
@@ -270,6 +279,7 @@ export function SetupPage(): React.JSX.Element {
       await saveSettings({ onboardingState: state })
       void navigate(to, { replace: true })
     } catch (error) {
+      leavingRef.current = false
       toast.push(errorText(error), 'error')
     } finally {
       setLeaving(false)
@@ -288,17 +298,18 @@ export function SetupPage(): React.JSX.Element {
   if (running) sawRunning.current = true
   const finishing = useRef(false)
   useEffect(() => {
-    if (view.phase !== 'done' || finishing.current) return
+    if (view.phase !== 'done' || finishing.current || leavingRef.current) return
     finishing.current = true
     void call(Ipc.feedbackRecordUsage, { flow: 'setup', outcome: 'ok' }).catch(() => undefined)
     void saveSettings({ onboardingState: 'completed' })
       .then(() => {
+        if (!mountedRef.current || leavingRef.current) return
         if (sawRunning.current) toast.push('模型准备好了，可以生成了', 'success')
         void navigate('/home', { replace: true })
       })
       .catch((error: unknown) => {
         finishing.current = false
-        toast.push(errorText(error), 'error')
+        if (mountedRef.current && !leavingRef.current) toast.push(errorText(error), 'error')
       })
   }, [view.phase, saveSettings, navigate, toast])
 

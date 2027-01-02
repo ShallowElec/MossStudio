@@ -19,20 +19,31 @@ export function PreparationChip(): React.JSX.Element | null {
   const saveSettings = useApp((s) => s.saveSettings)
   const { progress, recheck } = usePreparation()
   const wasActive = useRef(false)
+  const completing = useRef(false)
 
   // Finished while the user was elsewhere: complete setup and say so once.
   const active = Boolean(progress?.active)
   useEffect(() => {
+    // On 准备 the page itself finishes up; keep wasActive intact so leaving 准备 mid-finish still hands off cleanly.
+    if (pathname.startsWith('/setup')) {
+      if (active) wasActive.current = true
+      return
+    }
     const ended = wasActive.current && !active
     wasActive.current = active
-    // On 准备 the page itself finishes up.
-    if (!ended || onboarding !== 'active' || progress?.failed || pathname.startsWith('/setup')) return
-    void recheck().then((status) => {
-      if (!status?.ready) return
-      void saveSettings({ onboardingState: 'completed' })
-        .then(() => toast.push('模型准备好了，可以生成了', 'success'))
-        .catch(() => undefined)
-    })
+    if (!ended || completing.current || onboarding !== 'active' || progress?.failed) return
+    completing.current = true
+    void recheck()
+      .then((status) => {
+        if (!status?.ready || useApp.getState().settings?.onboardingState !== 'active') return
+        return saveSettings({ onboardingState: 'completed' }).then(() => {
+          toast.push('模型准备好了，可以生成了', 'success')
+        })
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        completing.current = false
+      })
   }, [active, onboarding, progress?.failed, pathname, recheck, saveSettings, toast])
 
   // The setup screen shows all of it itself.
