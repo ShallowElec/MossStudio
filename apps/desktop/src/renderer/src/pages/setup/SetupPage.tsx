@@ -1,5 +1,5 @@
 import { Check, ChevronRight, ExternalLink, Monitor, RefreshCw } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { SlotKey } from '@shared/modelCombos'
 import { useNavigate } from 'react-router-dom'
 import { Ipc } from '@shared/channels'
@@ -26,6 +26,8 @@ import { MossBotModePicker } from '../mossBot/MossBotModePicker'
 
 /** The README section on which computers run MossStudio. */
 const WHICH_COMPUTERS_URL = 'https://github.com/ShallowElec/MossStudio#哪些电脑能用'
+/** Automatic completion retries when readiness refreshes after a transient save failure. */
+const MAX_AUTO_FINISH_RETRIES = 2
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -241,6 +243,7 @@ export function SetupPage(): React.JSX.Element {
   const toast = useToast()
   const settings = useApp((state) => state.settings)
   const saveSettings = useApp((state) => state.saveSettings)
+  const completeOnboarding = useApp((state) => state.completeOnboarding)
   const { view, progress, modelName, starting, start, installEngine, redetect, redetecting, info } = useSetup()
   const catalog = useApp((state) => state.catalog)
   const engine = useApp((state) => state.engineReadiness)
@@ -266,6 +269,9 @@ export function SetupPage(): React.JSX.Element {
       mountedRef.current = false
     }
   }, [])
+  const [finishError, setFinishError] = useState<string | null>(null)
+  const [finishAttempt, setFinishAttempt] = useState(0)
+  const autoFinishFailuresRef = useRef(0)
   const [hostForm, setHostForm] = useState<HostForm | null>(null)
   const space = setupSpaceLabel(view)
 
@@ -277,12 +283,13 @@ export function SetupPage(): React.JSX.Element {
         void call(Ipc.feedbackRecordUsage, { flow: 'setup', outcome: 'cancelled' }).catch(() => undefined)
       }
       await saveSettings({ onboardingState: state })
+      if (!mountedRef.current) return
       void navigate(to, { replace: true })
     } catch (error) {
       leavingRef.current = false
-      toast.push(errorText(error), 'error')
+      if (mountedRef.current) toast.push(errorText(error), 'error')
     } finally {
-      setLeaving(false)
+      if (mountedRef.current) setLeaving(false)
     }
   }
 
@@ -297,21 +304,44 @@ export function SetupPage(): React.JSX.Element {
   const sawRunning = useRef(false)
   if (running) sawRunning.current = true
   const finishing = useRef(false)
+  const lastFinishSignal = useRef<{ engine: typeof engine; catalog: typeof catalog; attempt: number } | null>(null)
+  const retryFinish = useCallback(() => {
+    autoFinishFailuresRef.current = 0
+    lastFinishSignal.current = null
+    setFinishError(null)
+    setFinishAttempt((count) => count + 1)
+  }, [])
   useEffect(() => {
-    if (view.phase !== 'done' || finishing.current || leavingRef.current) return
+    if (view.phase !== 'done') {
+      autoFinishFailuresRef.current = 0
+      lastFinishSignal.current = null
+      setFinishError(null)
+      return
+    }
+    if (finishing.current || leaving || leavingRef.current) return
+    const prev = lastFinishSignal.current
+    const signalChanged = !prev || prev.engine !== engine || prev.catalog !== catalog || prev.attempt !== finishAttempt
+    if (!signalChanged) return
+    if (prev && prev.attempt === finishAttempt && autoFinishFailuresRef.current >= MAX_AUTO_FINISH_RETRIES) return
+    lastFinishSignal.current = { engine, catalog, attempt: finishAttempt }
     finishing.current = true
-    void call(Ipc.feedbackRecordUsage, { flow: 'setup', outcome: 'ok' }).catch(() => undefined)
-    void saveSettings({ onboardingState: 'completed' })
-      .then(() => {
+    void completeOnboarding({ recordFeedback: true })
+      .then((completed) => {
         if (!mountedRef.current || leavingRef.current) return
-        if (sawRunning.current) toast.push('模型准备好了，可以生成了', 'success')
+        autoFinishFailuresRef.current = 0
+        setFinishError(null)
+        if (completed && sawRunning.current) toast.push('模型准备好了，可以生成了', 'success')
         void navigate('/home', { replace: true })
       })
       .catch((error: unknown) => {
         finishing.current = false
-        if (mountedRef.current && !leavingRef.current) toast.push(errorText(error), 'error')
+        autoFinishFailuresRef.current += 1
+        if (!mountedRef.current || leavingRef.current) return
+        const text = errorText(error)
+        setFinishError(text)
+        toast.push(text, 'error')
       })
-  }, [view.phase, saveSettings, navigate, toast])
+  }, [view.phase, leaving, engine, catalog, finishAttempt, completeOnboarding, navigate, toast])
 
   const lastFailedStepId = useRef<string | null>(null)
   useEffect(() => {
@@ -536,6 +566,22 @@ export function SetupPage(): React.JSX.Element {
                 <p className="text-ui text-danger [overflow-wrap:anywhere]" role="alert">
                   没有下载完：{failedStep.detail}
                 </p>
+              ) : null}
+              {view.phase === 'done' && finishError ? (
+                <Notice
+                  tone="danger"
+                  data-setup-finish-error
+                  title="没有保存完成状态"
+                  action={
+                    <Button size="xs" onClick={retryFinish}>
+                      重试
+                    </Button>
+                  }
+                >
+                  <span className="line-clamp-2" title={finishError}>
+                    {finishError}
+                  </span>
+                </Notice>
               ) : null}
             </div>
             <div className="flex flex-wrap items-center gap-3">

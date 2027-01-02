@@ -254,4 +254,62 @@ describe('Studio region panel layout stability', () => {
     await act(async () => advBtn!.click())
     expect(container!.querySelectorAll('#studio-location')).toHaveLength(1)
   })
+
+  it('uses samplingForSteps when the steps slider crosses between DMD8 (8 steps, CFG 1) and base (>8 steps)', async () => {
+    await loadStore('ready')
+    let current = canvas({ steps: 8, cfg: 1 })
+
+    container = document.createElement('div')
+    document.body.append(container)
+    root = createRoot(container)
+    await act(async () => {
+      root!.render(
+        createElement(
+          ToastProviderComponent,
+          null,
+          createElement(ParamsPanelComponent, {
+            canvas: current,
+            catalog: null,
+            bundle: { bundle: null, installed: false, unavailable: false },
+            settings: null,
+            gpuInventory: null,
+            hosts: [],
+            remoteHostId: '',
+            onRemoteHostChange: () => undefined,
+            blockers: [],
+            prompt: null,
+            blocked: false,
+            going: false,
+            queued: 0,
+            full: false,
+            onChange: (updater) => {
+              current = updater(current)
+            },
+            onPickBundle: () => undefined,
+            onOpenAdapters: () => undefined,
+            onGenerate: () => undefined,
+            onCopyAsLayout: () => undefined,
+            onAddCanvas: () => undefined,
+            onNavigate: () => undefined,
+          }),
+        ),
+      )
+    })
+
+    const summaryBtn = container.querySelector<HTMLButtonElement>('[data-settings-summary]')
+    expect(summaryBtn).not.toBeNull()
+    await act(async () => summaryBtn!.click())
+
+    const slider = container.querySelector<HTMLInputElement>('#studio-steps')
+    expect(slider).not.toBeNull()
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    await act(async () => {
+      setter.call(slider, '28')
+      slider!.dispatchEvent(new Event('input', { bubbles: true }))
+      slider!.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(current.steps).toBe(28)
+    expect(current.cfg).toBe(3)
+    expect(current.samplingEdited).toBe(true)
+  })
 })

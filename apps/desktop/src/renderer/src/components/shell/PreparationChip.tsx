@@ -1,10 +1,14 @@
 import { AlertTriangle } from 'lucide-react'
-import { useEffect, useRef } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { preparationChip, timeLeftLabel } from '../../lib/preparation'
 import { usePreparation } from '../../lib/usePreparation'
 import { useApp } from '../../store'
 import { cn, useToast } from '../ui'
+
+const MAX_NOT_READY_TIMED_RETRIES = 2
+const MAX_SAVE_AUTO_RETRIES = 2
+const COMPLETION_RETRY_MS = 250
 
 /**
  * While the first-run download goes on in the background, the title bar
@@ -16,38 +20,185 @@ export function PreparationChip(): React.JSX.Element | null {
   const navigate = useNavigate()
   const toast = useToast()
   const onboarding = useApp((s) => s.settings?.onboardingState)
-  const saveSettings = useApp((s) => s.saveSettings)
+  const onboardingCompleting = useApp((s) => s.onboardingCompleting)
+  const completeOnboarding = useApp((s) => s.completeOnboarding)
+  const engine = useApp((s) => s.engineReadiness)
+  const catalog = useApp((s) => s.catalog)
+  const downloads = useApp((s) => s.downloads)
   const { progress, recheck } = usePreparation()
+  const mountedRef = useRef(true)
+  const pathnameRef = useRef(pathname)
+  pathnameRef.current = pathname
   const wasActive = useRef(false)
-  const completing = useRef(false)
+  const pendingCompletion = useRef(false)
+  const checkingRef = useRef(false)
+  const notReadyRetriesRef = useRef(0)
+  const saveRetriesRef = useRef(0)
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const lastReadinessRef = useRef<{ engine: typeof engine; catalog: typeof catalog; downloads: typeof downloads } | null>(null)
+  const [retryTick, setRetryTick] = useState(0)
+  const [completionError, setCompletionError] = useState<string | null>(null)
+
+  const clearRetryTimer = useCallback(() => {
+    if (retryTimerRef.current !== null) {
+      clearTimeout(retryTimerRef.current)
+      retryTimerRef.current = null
+    }
+  }, [])
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      clearRetryTimer()
+    }
+  }, [clearRetryTimer])
+
+  const scheduleRetry = useCallback(() => {
+    clearRetryTimer()
+    retryTimerRef.current = setTimeout(() => {
+      retryTimerRef.current = null
+      if (mountedRef.current) setRetryTick((count) => count + 1)
+    }, COMPLETION_RETRY_MS)
+  }, [clearRetryTimer])
 
   // Finished while the user was elsewhere: complete setup and say so once.
   const active = Boolean(progress?.active)
+  const failed = Boolean(progress?.failed)
+  const paused = Boolean(progress?.paused)
   useEffect(() => {
-    // On 准备 the page itself finishes up; keep wasActive intact so leaving 准备 mid-finish still hands off cleanly.
-    if (pathname.startsWith('/setup')) {
-      if (active) wasActive.current = true
+    if (onboarding === 'completed' || onboarding === 'dismissed') {
+      wasActive.current = false
+      pendingCompletion.current = false
+      notReadyRetriesRef.current = 0
+      saveRetriesRef.current = 0
+      lastReadinessRef.current = null
+      clearRetryTimer()
+      setCompletionError(null)
       return
     }
-    const ended = wasActive.current && !active
-    wasActive.current = active
-    if (!ended || completing.current || onboarding !== 'active' || progress?.failed) return
-    completing.current = true
-    void recheck()
-      .then((status) => {
-        if (!status?.ready || useApp.getState().settings?.onboardingState !== 'active') return
-        return saveSettings({ onboardingState: 'completed' }).then(() => {
+    if (active) {
+      wasActive.current = true
+      pendingCompletion.current = false
+      notReadyRetriesRef.current = 0
+      saveRetriesRef.current = 0
+      lastReadinessRef.current = null
+      clearRetryTimer()
+      setCompletionError(null)
+      return
+    }
+    if (failed || paused) {
+      wasActive.current = false
+      pendingCompletion.current = false
+      notReadyRetriesRef.current = 0
+      saveRetriesRef.current = 0
+      lastReadinessRef.current = null
+      clearRetryTimer()
+      setCompletionError(null)
+      return
+    }
+    if (wasActive.current || onboardingCompleting) {
+      pendingCompletion.current = true
+    }
+    // On 准备 the page itself finishes up; keep pendingCompletion/wasActive intact for mid-finish leave handoff.
+    if (pathname.startsWith('/setup')) return
+    wasActive.current = false
+    const inFlight = useApp.getState().onboardingCompleting
+    const canComplete = onboarding === 'active' || (onboarding === 'pending' && inFlight)
+    if (!pendingCompletion.current || !canComplete || checkingRef.current) return
+
+    const prevReadiness = lastReadinessRef.current
+    const readinessChanged =
+      !prevReadiness || prevReadiness.engine !== engine || prevReadiness.catalog !== catalog || prevReadiness.downloads !== downloads
+    if (readinessChanged) {
+      lastReadinessRef.current = { engine, catalog, downloads }
+      notReadyRetriesRef.current = 0
+    }
+    if (!inFlight && saveRetriesRef.current > MAX_SAVE_AUTO_RETRIES) return
+
+    checkingRef.current = true
+    clearRetryTimer()
+    void (async () => {
+      try {
+        if (!useApp.getState().onboardingCompleting) {
+          const status = await recheck()
+          if (!mountedRef.current || pathnameRef.current.startsWith('/setup')) return
+          const latest = useApp.getState().settings?.onboardingState
+          if (latest !== 'active' && !(latest === 'pending' && useApp.getState().onboardingCompleting)) {
+            pendingCompletion.current = false
+            return
+          }
+          if (!status?.ready) {
+            if (notReadyRetriesRef.current < MAX_NOT_READY_TIMED_RETRIES) {
+              notReadyRetriesRef.current += 1
+              scheduleRetry()
+            }
+            return
+          }
+        }
+        const completed = await completeOnboarding()
+        if (!mountedRef.current) return
+        pendingCompletion.current = false
+        notReadyRetriesRef.current = 0
+        saveRetriesRef.current = 0
+        setCompletionError(null)
+        if (completed && !pathnameRef.current.startsWith('/setup')) {
           toast.push('模型准备好了，可以生成了', 'success')
-        })
-      })
-      .catch(() => undefined)
-      .finally(() => {
-        completing.current = false
-      })
-  }, [active, onboarding, progress?.failed, pathname, recheck, saveSettings, toast])
+        }
+      } catch (error: unknown) {
+        if (!mountedRef.current) return
+        saveRetriesRef.current += 1
+        if (saveRetriesRef.current <= MAX_SAVE_AUTO_RETRIES) {
+          scheduleRetry()
+        } else {
+          setCompletionError(error instanceof Error ? error.message : String(error))
+        }
+      } finally {
+        checkingRef.current = false
+      }
+    })()
+  }, [
+    active,
+    failed,
+    paused,
+    onboarding,
+    onboardingCompleting,
+    pathname,
+    engine,
+    catalog,
+    downloads,
+    retryTick,
+    recheck,
+    completeOnboarding,
+    clearRetryTimer,
+    scheduleRetry,
+    toast,
+  ])
 
   // The setup screen shows all of it itself.
-  if (!progress || pathname.startsWith('/setup') || onboarding !== 'active') return null
+  if (pathname.startsWith('/setup')) return null
+  if (completionError && onboarding === 'active') {
+    return (
+      <button
+        type="button"
+        data-preparation-chip
+        data-preparation-retry
+        onClick={() => {
+          saveRetriesRef.current = 0
+          notReadyRetriesRef.current = 0
+          pendingCompletion.current = true
+          setCompletionError(null)
+          setRetryTick((count) => count + 1)
+        }}
+        title={completionError}
+        className="no-drag flex h-7 shrink-0 items-center gap-2 rounded-full bg-warn-soft px-3 text-caption font-medium text-warn transition-colors hover:bg-raised"
+      >
+        <AlertTriangle className="size-3.5" strokeWidth={1.6} aria-hidden="true" />
+        <span>保存完成状态失败 · 重试</span>
+      </button>
+    )
+  }
+  if (!progress || onboarding !== 'active') return null
   const chip = preparationChip(progress)
   if (!chip) return null
   const percent = Math.round(progress.percent)

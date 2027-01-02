@@ -19,11 +19,14 @@ app.setPath('userData', mkdtempSync(join(tmpdir(), 'mossstudio-e2e-user-')))
 app.commandLine.appendSwitch('no-sandbox')
 if (process.platform === 'linux' && process.argv.includes('--e2e-webgl')) {
   // Software WebGL2 under headless Xvfb (Mesa llvmpipe fails with BindToCurrentSequence on Ubuntu CI).
-  // Opt-in per spec so 2D specs stay on the fast default renderer.
-  app.commandLine.appendSwitch('use-gl', 'angle')
-  app.commandLine.appendSwitch('use-angle', 'swiftshader')
-  app.commandLine.appendSwitch('enable-unsafe-swiftshader')
-  app.commandLine.appendSwitch('ignore-gpu-blocklist')
+  // Opt-in per spec so 2D specs stay on the fast default renderer; guard with hasSwitch so CLI args are not duplicated.
+  const webglSwitches = [['use-gl', 'angle'], ['use-angle', 'swiftshader'], ['enable-unsafe-swiftshader'], ['ignore-gpu-blocklist']]
+  for (const [name, value] of webglSwitches) {
+    if (!app.commandLine.hasSwitch(name)) {
+      if (value === undefined) app.commandLine.appendSwitch(name)
+      else app.commandLine.appendSwitch(name, value)
+    }
+  }
 }
 // Deterministic pixels for screenshots and contrast sampling.
 app.commandLine.appendSwitch('force-device-scale-factor', '1')

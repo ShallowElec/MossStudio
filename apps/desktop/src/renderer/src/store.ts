@@ -111,6 +111,10 @@ interface AppStore {
   retryFailedUpdate: () => Promise<void>
   /** 知道了: hide the rollback notice. */
   dismissFailedUpdate: () => Promise<void>
+  /** Whether an onboarding completion persistence call is currently in flight. */
+  onboardingCompleting: boolean
+  /** Single-flight persistence of onboardingState: 'completed', shared by SetupPage and PreparationChip. */
+  completeOnboarding: (options?: { recordFeedback?: boolean }) => Promise<boolean>
   saveSettings: (patch: Partial<Settings> & { hfToken?: string | null; githubToken?: string | null }) => Promise<void>
   toggleSidebar: () => Promise<void>
   toggleNotifications: () => void
@@ -199,6 +203,7 @@ export const useApp = create<AppStore>((set, get) => {
   /** Versions, steps and announcement ids already surfaced, so repeated pushes stay quiet. */
   const announced = new Set<string>()
   const announcedAnnouncements = new Set<string>()
+  let onboardingCompletionTask: Promise<boolean> | null = null
 
   function once(key: string): boolean {
     if (announced.has(key)) return false
@@ -444,6 +449,7 @@ export const useApp = create<AppStore>((set, get) => {
   return {
     ready: false,
     loading: false,
+    onboardingCompleting: false,
     settings: null,
     env: null,
     update: null,
@@ -623,6 +629,27 @@ export const useApp = create<AppStore>((set, get) => {
 
     async dismissFailedUpdate() {
       setUpdate(await call<UpdaterState>(Ipc.updateDismissFailed))
+    },
+
+    async completeOnboarding(options) {
+      if (onboardingCompletionTask) return onboardingCompletionTask
+      const state = get().settings?.onboardingState
+      if (state === 'completed' || state === 'dismissed') return false
+      set({ onboardingCompleting: true })
+      const task = (async (): Promise<boolean> => {
+        if (options?.recordFeedback) {
+          void call(Ipc.feedbackRecordUsage, { flow: 'setup', outcome: 'ok' }).catch(() => undefined)
+        }
+        await get().saveSettings({ onboardingState: 'completed' })
+        return true
+      })().finally(() => {
+        if (onboardingCompletionTask === task) {
+          onboardingCompletionTask = null
+          set({ onboardingCompleting: false })
+        }
+      })
+      onboardingCompletionTask = task
+      return task
     },
 
     async saveSettings(patch) {

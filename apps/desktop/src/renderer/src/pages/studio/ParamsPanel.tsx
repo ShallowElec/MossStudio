@@ -49,6 +49,7 @@ import {
   qualityFor,
   qualityPreset,
   qualityLabel,
+  samplingForSteps,
   sizeChoiceFor,
   sizeForMegapixels,
   type ImageSize,
@@ -644,10 +645,7 @@ function CanvasParams({
                 </FieldLabel>
                 <StepsSlider
                   steps={canvas.steps}
-                  onChange={(steps) => {
-                    const matched = QUALITY_PRESETS.find((preset) => preset.steps === steps)
-                    onChange((current) => ({ ...current, steps, ...(matched ? { cfg: matched.cfg } : {}), samplingEdited: true }))
-                  }}
+                  onChange={(steps) => onChange((current) => ({ ...current, ...samplingForSteps(current, steps), samplingEdited: true }))}
                 />
                 <Segmented<QualityId | 'custom'>
                   block
