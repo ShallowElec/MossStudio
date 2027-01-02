@@ -56,7 +56,9 @@ async function launch(): Promise<{ electron: ElectronApplication; page: Page }> 
       resolve(import.meta.dirname, '../electron/main.cjs'),
       `--e2e-app=${appDir}`,
       '--no-sandbox',
-      ...(process.platform === 'linux' ? ['--ozone-platform=x11'] : []),
+      ...(process.platform === 'linux'
+        ? ['--ozone-platform=x11', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist']
+        : []),
     ],
     env,
     timeout: 60_000,

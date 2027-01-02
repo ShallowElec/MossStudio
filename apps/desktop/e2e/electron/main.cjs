@@ -17,6 +17,13 @@ if (!appDir) {
 
 app.setPath('userData', mkdtempSync(join(tmpdir(), 'mossstudio-e2e-user-')))
 app.commandLine.appendSwitch('no-sandbox')
+if (process.platform === 'linux') {
+  // Software WebGL2 under headless Xvfb (Mesa llvmpipe fails with BindToCurrentSequence on Ubuntu CI).
+  app.commandLine.appendSwitch('use-gl', 'angle')
+  app.commandLine.appendSwitch('use-angle', 'swiftshader')
+  app.commandLine.appendSwitch('enable-unsafe-swiftshader')
+  app.commandLine.appendSwitch('ignore-gpu-blocklist')
+}
 // Deterministic pixels for screenshots and contrast sampling.
 app.commandLine.appendSwitch('force-device-scale-factor', '1')
 app.commandLine.appendSwitch('force-color-profile', 'srgb')
