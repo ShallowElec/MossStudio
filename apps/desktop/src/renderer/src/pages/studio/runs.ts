@@ -345,6 +345,7 @@ export function withRunSettings(layout: ProjectCanvas, run: ProjectCanvas): Proj
     height: size.height,
     steps: run.steps,
     cfg: run.cfg,
+    samplingEdited: true,
     seed: run.outputs?.[0]?.seed ?? run.seed,
     seedLocked: true,
     modelBundleId: run.modelBundleId,

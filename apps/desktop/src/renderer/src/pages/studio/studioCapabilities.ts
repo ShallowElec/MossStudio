@@ -494,6 +494,7 @@ export function registerStudioCapabilities(
             if (prompt !== undefined) created = withDescription(created, prompt)
             if (negative !== undefined) created = { ...created, negative }
             if (meta !== undefined) created = { ...created, summary: { ...created.summary, meta } }
+            if (sampled) created = { ...created, samplingEdited: true }
             project.setCanvases([...project.canvasesRef.current, created])
             if (select) project.select(created.id)
             if (workerHost && workerPickToPersist) deps.selectWorkerModelPick?.(workerHost.id, workerPickToPersist)
@@ -907,6 +908,7 @@ export function registerStudioCapabilities(
               modelBundleId: selected.canvasModelId,
               steps: sampled.steps,
               cfg: sampled.cfg,
+              samplingEdited: true,
             }
             project.updateCanvas(canvas.id, () => next)
             if (isSelectedCanvas) {
@@ -924,7 +926,12 @@ export function registerStudioCapabilities(
           if (catalog && !bundle) throw new CapabilityFailure(`模型库里没有这个模型：${modelBundleId}`)
           const fromBundle = canvas.modelBundleId ? catalog?.bundles.find((item) => item.id === canvas.modelBundleId) : undefined
           const sampled = bundle ? samplingForBundle(canvas, fromBundle, bundle) : null
-          const next: ProjectCanvas = { ...canvas, modelBundleId, ...(sampled ? { steps: sampled.steps, cfg: sampled.cfg } : {}) }
+          const next: ProjectCanvas = {
+            ...canvas,
+            modelBundleId,
+            ...(sampled ? { steps: sampled.steps, cfg: sampled.cfg } : {}),
+            samplingEdited: true,
+          }
           project.updateCanvas(canvas.id, () => next)
           return { canvasId: canvas.id, modelBundleId, steps: next.steps, cfg: next.cfg }
         }),

@@ -29,6 +29,7 @@ export type CanvasSettings = Pick<
   | 'negative'
   | 'seed'
   | 'seedLocked'
+  | 'samplingEdited'
   | 'steps'
   | 'cfg'
   | 'modelBundleId'
@@ -125,6 +126,7 @@ export function settingsFrom(canvas: ProjectCanvas | null | undefined): CanvasSe
     negative: canvas.negative,
     seed: canvas.seed,
     seedLocked: isSeedLocked(canvas),
+    ...(canvas.samplingEdited || canvas.kind === 'result' ? { samplingEdited: true } : {}),
     steps: canvas.steps,
     cfg: canvas.cfg,
     modelBundleId: canvas.modelBundleId,
@@ -730,6 +732,7 @@ export function canvasFromReuse(
     negative: request.negativePrompt ?? base.negative,
     seed: request.seed ?? base.seed,
     seedLocked: request.seed !== undefined ? true : base.seedLocked,
+    ...(request.steps !== undefined || request.cfg !== undefined || base.samplingEdited ? { samplingEdited: true } : {}),
     steps: request.steps ?? base.steps,
     cfg: request.cfg ?? base.cfg,
     modelBundleId: request.modelBundleId ?? base.modelBundleId,

@@ -646,7 +646,7 @@ function CanvasParams({
                   steps={canvas.steps}
                   onChange={(steps) => {
                     const matched = QUALITY_PRESETS.find((preset) => preset.steps === steps)
-                    onChange((current) => ({ ...current, steps, ...(matched ? { cfg: matched.cfg } : {}) }))
+                    onChange((current) => ({ ...current, steps, ...(matched ? { cfg: matched.cfg } : {}), samplingEdited: true }))
                   }}
                 />
                 <Segmented<QualityId | 'custom'>
@@ -656,7 +656,7 @@ function CanvasParams({
                   onChange={(value) => {
                     if (value === 'custom') return
                     const preset = qualityPreset(value)
-                    onChange((current) => ({ ...current, steps: preset.steps, cfg: preset.cfg }))
+                    onChange((current) => ({ ...current, steps: preset.steps, cfg: preset.cfg, samplingEdited: true }))
                   }}
                   options={QUALITY_PRESETS.map((preset) => ({ value: preset.id, label: preset.label, hint: preset.hint }))}
                 />
@@ -699,7 +699,7 @@ function CanvasParams({
                       step={0.5}
                       value={canvas.cfg}
                       format={(value) => String(value)}
-                      onChange={(cfg) => onChange((current) => ({ ...current, cfg }))}
+                      onChange={(cfg) => onChange((current) => ({ ...current, cfg, samplingEdited: true }))}
                     />
                   </section>
 

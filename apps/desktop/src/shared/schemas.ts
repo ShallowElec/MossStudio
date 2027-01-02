@@ -305,6 +305,7 @@ const canvasFields = z.object({
     .max(16)
     .optional(),
   seedLocked: z.boolean().optional(),
+  samplingEdited: z.boolean().optional(),
 })
 
 export const projectCanvasSchema = canvasFields.superRefine((canvas, ctx) => {

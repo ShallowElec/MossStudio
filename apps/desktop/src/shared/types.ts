@@ -1450,6 +1450,8 @@ export interface ProjectCanvas {
   adapters?: CanvasAdapter[]
   /** Keep `seed` for the next run; otherwise every run draws a new random seed. */
   seedLocked?: boolean
+  /** True once steps or CFG were explicitly edited (or settled by a model pick), so generation never overwrites them with model defaults. */
+  samplingEdited?: boolean
 }
 
 export interface ProjectSummary {

@@ -1327,9 +1327,9 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
           )
         }
         if (patch.steps !== undefined) {
-          next = { ...next, ...samplingForSteps(next, patch.steps, patch.cfg) }
+          next = { ...next, ...samplingForSteps(next, patch.steps, patch.cfg), samplingEdited: true }
         }
-        if (patch.cfg !== undefined) next = { ...next, cfg: Math.min(20, Math.max(0, patch.cfg)) }
+        if (patch.cfg !== undefined) next = { ...next, cfg: Math.min(20, Math.max(0, patch.cfg)), samplingEdited: true }
         if (patch.seed !== undefined) next = { ...next, seed: Math.min(SEED_MAX, Math.max(0, Math.round(patch.seed))), seedLocked: true }
         live.current.project.updateCanvas(canvas.id, () => next)
         return { width: next.width, height: next.height, steps: next.steps, cfg: next.cfg, seed: isSeedLocked(next) ? next.seed : 'random' }
@@ -1678,12 +1678,22 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
                   if (!item) return
                   const to = workerModelBundles([item])[0]
                   const over = canvasModelForWorkerPick(item, catalog, selected?.modelBundleId)
-                  changeSelected((canvas) => ({ ...canvas, ...samplingForBundle(canvas, from, to), modelBundleId: over }))
+                  changeSelected((canvas) => ({
+                    ...canvas,
+                    ...samplingForBundle(canvas, from, to),
+                    modelBundleId: over,
+                    samplingEdited: true,
+                  }))
                   commitWorkerModelPick(workerHost.id, { id: item.id, over })
                   return
                 }
                 const to = catalog?.bundles.find((item) => item.id === id)
-                changeSelected((canvas) => ({ ...canvas, ...samplingForBundle(canvas, from, to), modelBundleId: id || undefined }))
+                changeSelected((canvas) => ({
+                  ...canvas,
+                  ...samplingForBundle(canvas, from, to),
+                  modelBundleId: id || undefined,
+                  samplingEdited: true,
+                }))
                 setPreferredBundleId(id)
                 writeStorage(BUNDLE_KEY, id || null)
               }}

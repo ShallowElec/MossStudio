@@ -211,18 +211,18 @@ export function useGenerate(options: {
       const shown = source.kind === 'layout' ? (shownRun(source, canvases)?.run ?? source) : source
       const shownSeed = jobs.find((job) => job.id === shown.jobId)?.params.seed ?? shown.outputs?.[0]?.seed ?? source.seed
       const seed = seedMode === 'same' ? shownSeed : seedMode === 'new' ? randomSeed() : seedForRun(source)
-      // A canvas that never picked a model runs with the one it resolves to; a few-step
-      // model (Turbo / Heal) then brings its own steps and CFG, as picking it by hand does.
-      // On a Worker host where no local catalog twin is stored on the canvas, respect both an
-      // explicit Worker pick (already applied on selection) and any user-edited steps/CFG.
+      // A canvas that never picked a model or explicitly edited steps/CFG runs with the
+      // model it resolves to; a few-step model (Turbo / Heal) then brings its own steps and CFG.
       const hasRealWorkerModel = Boolean(workerHost && !workerModels?.unsupported && !choice.bundle.id.startsWith('remote-worker:'))
       const defaultSampling = qualityPreset(DEFAULT_QUALITY)
-      const sampling =
-        source.modelBundleId ||
-        (workerHost &&
-          (!hasRealWorkerModel || Boolean(workerModelPick) || source.steps !== defaultSampling.steps || source.cfg !== defaultSampling.cfg))
-          ? { steps: source.steps, cfg: source.cfg }
-          : samplingForBundle(source, null, choice.bundle)
+      const autoApplyModelDefaults =
+        !source.modelBundleId &&
+        !(workerHost && !hasRealWorkerModel) &&
+        !source.samplingEdited &&
+        source.steps === defaultSampling.steps &&
+        source.cfg === defaultSampling.cfg
+      const sampling = autoApplyModelDefaults ? samplingForBundle(source, null, choice.bundle) : { steps: source.steps, cfg: source.cfg }
+      const samplingEdited = source.samplingEdited || (workerHost && autoApplyModelDefaults) ? true : undefined
       // A Worker's own model id never goes into the 画面: it keeps the model it runs with on this computer.
       const modelBundleId = workerHost ? source.modelBundleId : choice.bundle.id
       // The run keeps what it was really generated with, so running it again repeats it.
@@ -230,7 +230,7 @@ export function useGenerate(options: {
       if (snapshot && snapshot.prompt.length > STUDIO_GENERATED_PROMPT_MAX) {
         return { error: `合并风格后的描述不能超过 ${STUDIO_GENERATED_PROMPT_MAX} 个字符` }
       }
-      const runSource: ProjectCanvas = { ...source, ...sampling, seed, modelBundleId }
+      const runSource: ProjectCanvas = { ...source, ...sampling, seed, modelBundleId, ...(samplingEdited ? { samplingEdited } : {}) }
       if (snapshot) runSource.generated = snapshot
       else delete runSource.generated
       // An editable source remembers the seed this run used, so 种子 shows it
@@ -243,7 +243,15 @@ export function useGenerate(options: {
               .filter((canvas) => !stale.has(canvas.id))
               .map((canvas) =>
                 canvas.id === source.id
-                  ? { ...canvas, ...sampling, width: source.width, height: source.height, seed, modelBundleId }
+                  ? {
+                      ...canvas,
+                      ...sampling,
+                      width: source.width,
+                      height: source.height,
+                      seed,
+                      modelBundleId,
+                      ...(samplingEdited ? { samplingEdited } : {}),
+                    }
                   : canvas,
               )
           : canvases

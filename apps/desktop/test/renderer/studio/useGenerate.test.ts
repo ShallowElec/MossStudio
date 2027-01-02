@@ -12,7 +12,8 @@ import { registerStudioCapabilities, type StudioCapabilityDeps } from '@renderer
 import { catalogFixture, createMockBackend, SFT_BUNDLE_IDS } from '@test/mocks/backend'
 import { SUBMIT_TIMEOUT_MS, useGenerate } from '@renderer/pages/studio/useGenerate'
 import { useWorkerLoras, type WorkerLoras } from '@renderer/pages/studio/useWorkerLoras'
-import { dropRun, queuedRunsOf, runsOf } from '@renderer/pages/studio/runs'
+import { canvasFromReuse, copyAsLayout, defaultSettings } from '@renderer/pages/studio/canvases'
+import { dropRun, queuedRunsOf, runsOf, withRunSettings } from '@renderer/pages/studio/runs'
 import type { StudioProject } from '@renderer/pages/studio/useStudioProject'
 import { withDescription } from '@renderer/pages/studio/prompt'
 import { call } from '@renderer/lib/api'
@@ -797,7 +798,7 @@ describe('studio/useGenerate on a Worker host', () => {
     }
   })
 
-  it('preserves explicit steps and CFG on a Worker-only few-step model when no local modelBundleId is stored', async () => {
+  it('distinguishes untouched defaults from explicit sampling edits on a Worker-only few-step model', async () => {
     const workerHost = worker({ id: 'colab-t4', name: 'Colab T4' })
     const healInventory: RemoteWorkerModelInventory = {
       defaultModelId: 'moss-heal-bf16',
@@ -813,7 +814,7 @@ describe('studio/useGenerate on a Worker host', () => {
       components: [],
     }
     // 1) Explicit Worker pick + custom sampling edits (steps=30, cfg=6) must never be overwritten back to 8/1.
-    const picked = mount([scene({ modelBundleId: undefined, steps: 30, cfg: 6 })], {
+    const picked = mount([scene({ modelBundleId: undefined, steps: 30, cfg: 6, samplingEdited: true })], {
       catalog: nothingHere(),
       remoteHost: workerHost,
       workerModels: healInventory,
@@ -828,21 +829,69 @@ describe('studio/useGenerate on a Worker host', () => {
       modelBinding: { bundleId: 'moss-heal-bf16' },
     })
 
-    // 2) Even without an explicit Worker pick, user-edited steps/CFG are preserved rather than reset to 8/1.
+    // 2) Explicit Standard sampling (20/3 with samplingEdited=true) without a Worker pick must NOT be overwritten to 8/1.
     act(() => root?.unmount())
     uninstall?.()
-    const edited = mount([scene({ modelBundleId: undefined, steps: 30, cfg: 6 })], {
+    const explicitStandard = mount([scene({ modelBundleId: undefined, steps: 20, cfg: 3, samplingEdited: true })], {
       catalog: nothingHere(),
       remoteHost: workerHost,
       workerModels: healInventory,
     })
-    expect(await edited.api().generate('scene')).toMatchObject({ queued: true })
-    expect(edited.sent[0]).toMatchObject({
+    expect(await explicitStandard.api().generate('scene')).toMatchObject({ queued: true })
+    expect(explicitStandard.sent[0]).toMatchObject({
       hostId: 'colab-t4',
-      steps: 30,
-      cfg: 6,
+      steps: 20,
+      cfg: 3,
       profile: 'base',
       modelBinding: { bundleId: 'moss-heal-bf16' },
     })
+
+    // 3) Untouched default canvas (20/3, samplingEdited absent) WITH a persisted Worker pick adopts Heal defaults (8/1).
+    act(() => root?.unmount())
+    uninstall?.()
+    const untouchedWithPick = mount([scene({ modelBundleId: undefined, steps: 20, cfg: 3 })], {
+      catalog: nothingHere(),
+      remoteHost: workerHost,
+      workerModels: healInventory,
+      workerModelPick: { id: 'moss-heal-bf16', over: undefined },
+    })
+    expect(await untouchedWithPick.api().generate('scene')).toMatchObject({ queued: true })
+    expect(untouchedWithPick.sent[0]).toMatchObject({
+      hostId: 'colab-t4',
+      steps: 8,
+      cfg: 1,
+      profile: 'dmd8',
+      modelBinding: { bundleId: 'moss-heal-bf16' },
+    })
+    expect(untouchedWithPick.board.current.find((item) => item.id === 'scene')).toMatchObject({
+      steps: 8,
+      cfg: 1,
+      samplingEdited: true,
+    })
+
+    // 4) Duplicating an explicitly edited 20/3 canvas via copyAsLayout, reusing image params, or applying run settings preserves 20/3.
+    const duplicated = copyAsLayout(scene({ id: 'orig', modelBundleId: undefined, steps: 20, cfg: 3, samplingEdited: true }), [], 'scene')
+    expect(duplicated.samplingEdited).toBe(true)
+    act(() => root?.unmount())
+    uninstall?.()
+    const dupRun = mount([duplicated], {
+      catalog: nothingHere(),
+      remoteHost: workerHost,
+      workerModels: healInventory,
+      workerModelPick: { id: 'moss-heal-bf16', over: undefined },
+    })
+    expect(await dupRun.api().generate('scene')).toMatchObject({ queued: true })
+    expect(dupRun.sent[0]).toMatchObject({ steps: 20, cfg: 3, profile: 'base' })
+
+    const reused = canvasFromReuse(
+      { id: 'reuse-1', createdAt: '2026-01-01T00:00:00.000Z', sourcePath: '/a.png', prompt: '海边的灯塔', steps: 20, cfg: 3 },
+      [],
+      defaultSettings(),
+      [],
+      'scene',
+    ).canvas
+    expect(reused.samplingEdited).toBe(true)
+    const applied = withRunSettings(scene({ id: 'scene', steps: 8, cfg: 1 }), result('r1', { steps: 20, cfg: 3 }))
+    expect(applied.samplingEdited).toBe(true)
   })
 })
