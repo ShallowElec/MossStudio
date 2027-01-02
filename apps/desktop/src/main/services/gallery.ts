@@ -424,9 +424,10 @@ export async function recordJobOutputs(job: JobRecord): Promise<boolean> {
  * file from elsewhere, and only picture files are served.
  */
 export async function readGalleryFile(file: string): Promise<{ base64: string; mime: string }> {
+  if (isNetworkPath(file) || (await pathLinksToNetwork(file))) throw new Error('文件不在画廊目录中')
   const real = await realpath(file).catch(() => null)
   const roots = await Promise.all((await galleryRoots()).map((root) => realpath(root).catch(() => null)))
-  if (!real || !roots.some((root) => root && isInside(root, real))) throw new Error('文件不在画廊目录中')
+  if (!real || isNetworkPath(real) || !roots.some((root) => root && isInside(root, real))) throw new Error('文件不在画廊目录中')
   const ext = extname(real).toLowerCase()
   if (!STUDIO_PICTURE_EXT.has(ext)) throw new Error('只能读取图片文件')
   const info = await stat(real)
@@ -436,8 +437,9 @@ export async function readGalleryFile(file: string): Promise<{ base64: string; m
 }
 
 export async function revealInFolder(file: string): Promise<void> {
+  if (isNetworkPath(file) || (await pathLinksToNetwork(file))) throw new Error('文件不在画廊目录中')
   const real = await realpath(file).catch(() => null)
-  if (!real) throw new Error('文件不在画廊目录中')
+  if (!real || isNetworkPath(real)) throw new Error('文件不在画廊目录中')
   const roots = await Promise.all((await galleryRoots()).map((root) => realpath(root).catch(() => resolve(root))))
   const listed = roots.some((root) => isInside(root, real) && real !== root)
   if (!listed) {

@@ -7,7 +7,7 @@ import { UPDATE_CHANNELS } from './install'
 import { mangaSeriesSaveSchema } from './manga/model'
 import { externalAgentPolicyPatchSchema } from './externalAgentPolicy'
 import { stage3DSceneSchema, stageCaptureOriginSchema } from './stage3d/schemas'
-import { REGION_CAPTION_MAX, STUDIO_NEGATIVE_MAX, STUDIO_PROMPT_MAX } from './studioLimits'
+import { REGION_CAPTION_MAX, STUDIO_GENERATED_PROMPT_MAX, STUDIO_NEGATIVE_MAX, STUDIO_PROMPT_MAX } from './studioLimits'
 
 const pathLike = z.string().trim().min(1, '目录路径不能为空').max(4096)
 const urlLike = z
@@ -180,7 +180,7 @@ const canvasFields = z.object({
   upscale: z.object({ scale: z.number().min(1).max(4) }).optional(),
   generated: z
     .object({
-      prompt: z.string().max(24000),
+      prompt: z.string().max(STUDIO_GENERATED_PROMPT_MAX),
       adapters: z
         .array(z.object({ id: z.string().min(1).max(160), strength: z.number().min(0).max(2), path: z.string().max(4096).optional() }))
         .max(32)

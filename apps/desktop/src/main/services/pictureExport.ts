@@ -5,6 +5,7 @@ import { basename, extname, join, relative, resolve } from 'node:path'
 import type { GalleryExportProgress, GalleryExportResult, GallerySaveResult } from '@shared/types'
 import { codedError } from '../lib/codedError'
 import { showOpenDialogFor, showSaveDialogFor } from '../lib/dialogs'
+import { isNetworkPath, pathLinksToNetwork } from '../lib/localPath'
 import { isInside } from '../lib/paths'
 import { galleryRoots } from './gallery'
 import { recordUsageFeature } from './feedback'
@@ -26,12 +27,16 @@ const DRAG_ICON_EDGE = 96
  * callers read that path, so a link cannot hand out a file from elsewhere.
  */
 export async function galleryPicture(file: string, roots?: readonly string[], projectsReal?: string | null): Promise<string> {
+  if (isNetworkPath(file) || (await pathLinksToNetwork(file))) {
+    throw codedError('E_NOT_GALLERY', '这张图片不在作品目录中')
+  }
   let real: string
   try {
     real = await realpath(file)
   } catch {
     throw codedError('E_NOT_FOUND', '找不到这张图片，可能已被移动或删除')
   }
+  if (isNetworkPath(real)) throw codedError('E_NOT_GALLERY', '这张图片不在作品目录中')
   const listed = (roots ?? (await realGalleryRoots())).some((root) => isInside(root, real) && real !== root)
   const asset = !listed && isRealProjectAsset(real, projectsReal !== undefined ? projectsReal : await realProjectsRoot())
   if ((!listed && !asset) || !GALLERY_IMAGE_EXT.has(extname(real).toLowerCase())) {

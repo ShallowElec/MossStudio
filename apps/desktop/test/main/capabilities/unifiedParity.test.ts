@@ -3,7 +3,9 @@ import { UNIFIED_TOOL_BY_ID, UNIFIED_TOOL_CATALOG } from '@shared/capabilities'
 import {
   ExternalSessionRegistry,
   buildToolInputSchema,
+  buildUnifiedWireTools,
   createBuiltinMainDispatcher,
+  createMainCapabilityDispatcher,
   dispatchRegistryLeaf,
   enforcePermissionAndApproval,
   executeMemoryOperation,
@@ -446,5 +448,36 @@ describe('PR6: ExternalSessionRegistry & unified execution core boundaries', () 
     )
     const content = typeof described === 'string' ? described : String(described.content)
     expect(content).toContain('workspace.edit')
+  })
+
+  it('preserves the op discriminator when authorization leaves one operation on a multi-op tool', async () => {
+    const modelsList = vi.fn(() => ({ defaultModelId: 'moss-base', models: [], components: [] }))
+    const dispatcher = createMainCapabilityDispatcher({
+      mainHandlers: { 'remote.hosts.models_list': modelsList },
+      readFlags: () => ({ remoteHostsEnabled: true }),
+    })
+    const ctx: UnifiedExecutionContext = {
+      source: 'external-agent',
+      permissionMode: 'readonly',
+      delivery: 'direct',
+      allowedOriginalIds: new Set(['remote.hosts.models_list']),
+      allowedMemoryScopes: [],
+    }
+    const { tools } = buildUnifiedWireTools(dispatcher, ctx)
+    const hostInventory = tools.find((t) => t.name === 'host__inventory')
+    expect(hostInventory).toBeDefined()
+    expect(hostInventory!.inputSchema).toMatchObject({
+      type: 'object',
+      additionalProperties: false,
+      required: ['op'],
+      properties: {
+        op: { type: 'string', enum: ['models'] },
+        hostId: expect.objectContaining({ type: 'string' }),
+        rescan: expect.objectContaining({ type: 'boolean' }),
+      },
+    })
+    const executed = await executeUnifiedTool(dispatcher, 'host__inventory', { op: 'models', hostId: 'worker-1', rescan: true }, ctx)
+    expect(executed.ok).toBe(true)
+    expect(modelsList).toHaveBeenCalledWith({ hostId: 'worker-1', rescan: true }, expect.anything())
   })
 })

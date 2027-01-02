@@ -9,14 +9,17 @@ const external = useTempDir('mossstudio-gallery-ext-')
 
 type Gallery = typeof import('@main/services/gallery')
 type SettingsModule = typeof import('@main/services/settings')
+type LocalPathModule = typeof import('@main/lib/localPath')
 let gallery: Gallery
 let settingsModule: SettingsModule
+let localPathModule: LocalPathModule
 let electron: typeof import('electron')
 
 beforeEach(async () => {
   vi.resetModules()
   gallery = await import('@main/services/gallery')
   settingsModule = await import('@main/services/settings')
+  localPathModule = await import('@main/lib/localPath')
   // Same module graph as the freshly imported service.
   electron = await import('electron')
 })
@@ -218,6 +221,18 @@ describe('readGalleryFile / revealInFolder', () => {
     const reveal = vi.spyOn(electron.shell, 'showItemInFolder')
     await gallery.revealInFolder(asset)
     expect(reveal).toHaveBeenCalledWith(asset)
+  })
+
+  it('rejects UNC paths and network-pointing links before resolving them', async () => {
+    const asset = put(join(dataRoot(), 'projects', 'project-1', 'assets', 'ref.png'), png(1, 1))
+    const reveal = vi.spyOn(electron.shell, 'showItemInFolder')
+    for (const target of ['\\\\evil\\share\\a.png', '\\??\\UNC\\evil\\share\\a.png']) {
+      await expect(gallery.revealInFolder(target)).rejects.toThrow('文件不在画廊目录中')
+      await expect(gallery.readGalleryFile(target)).rejects.toThrow('文件不在画廊目录中')
+    }
+    vi.spyOn(localPathModule, 'pathLinksToNetwork').mockResolvedValueOnce(true)
+    await expect(gallery.revealInFolder(asset)).rejects.toThrow('文件不在画廊目录中')
+    expect(reveal).not.toHaveBeenCalled()
   })
 })
 

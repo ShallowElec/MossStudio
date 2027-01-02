@@ -142,7 +142,7 @@ function unionProperty(schemas: unknown[]): unknown {
 export function buildToolInputSchema(spec: UnifiedToolSpec, dispatcher: MainCapabilityDispatcher): Record<string, unknown> {
   if (spec.isGateway) return buildGatewayInputSchema(spec.id)
 
-  if (spec.operations.length === 1) {
+  if (spec.operations.length === 1 && !spec.routingParam) {
     const single = spec.operations[0]!
     const registered = dispatcher.registry.getAction(single.originalId)
     if (registered) {
@@ -177,7 +177,7 @@ export function buildToolInputSchema(spec: UnifiedToolSpec, dispatcher: MainCapa
     collect(leafInput.properties ?? {})
   }
 
-  collect(NATIVE_TOOL_PROPERTIES[spec.id] ?? {})
+  if (hasNativeLeaf) collect(NATIVE_TOOL_PROPERTIES[spec.id] ?? {})
   for (const [key, schemas] of fields) mergedProperties[key] = unionProperty(schemas)
 
   return {

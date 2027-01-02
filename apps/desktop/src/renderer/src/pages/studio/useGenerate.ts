@@ -3,6 +3,7 @@ import type { BackendInfo } from '@shared/backend'
 import type { Catalog, ControlAdapterEntry, EngineFeatures, JobRecord, ManagedHost, ModelBundle, ProjectCanvas } from '@shared/types'
 import { Ipc } from '@shared/channels'
 import { MOSS_IMAGE_MAX_PROMPT_LENGTH, mossImageDimensionsFit, type MossImageModelId } from '@shared/mossApi'
+import { STUDIO_GENERATED_PROMPT_MAX } from '@shared/studioLimits'
 import { httpStatusClass } from '@shared/feedback'
 import { MAX_QUEUED_RUNS, blockedCanvasIds, canvasLineage } from '@shared/canvasJobBranch'
 import { adapterStatuses, normalizeCanvasAdapters } from '@shared/adapters'
@@ -11,7 +12,7 @@ import { ACTIVE_JOB_STATES } from '../../lib/format'
 import { electronStudioClient } from '../../lib/studioClient'
 import { useApp } from '../../store'
 import { smallerCanvas, taskCanvasFor } from './canvases'
-import { profileFor, randomSeed, samplingForBundle, seedForRun } from './defaults'
+import { DEFAULT_QUALITY, profileFor, qualityPreset, randomSeed, samplingForBundle, seedForRun } from './defaults'
 import { resolveJobInputs } from './jobInputs'
 import { compileCanvasPrompt } from './prompt'
 import { loraProfileStore } from '../../components/studio/loraProfilesClient'
@@ -212,15 +213,23 @@ export function useGenerate(options: {
       const seed = seedMode === 'same' ? shownSeed : seedMode === 'new' ? randomSeed() : seedForRun(source)
       // A canvas that never picked a model runs with the one it resolves to; a few-step
       // model (Turbo / Heal) then brings its own steps and CFG, as picking it by hand does.
+      // On a Worker host where no local catalog twin is stored on the canvas, respect both an
+      // explicit Worker pick (already applied on selection) and any user-edited steps/CFG.
       const hasRealWorkerModel = Boolean(workerHost && !workerModels?.unsupported && !choice.bundle.id.startsWith('remote-worker:'))
+      const defaultSampling = qualityPreset(DEFAULT_QUALITY)
       const sampling =
-        source.modelBundleId || (workerHost && !hasRealWorkerModel)
+        source.modelBundleId ||
+        (workerHost &&
+          (!hasRealWorkerModel || Boolean(workerModelPick) || source.steps !== defaultSampling.steps || source.cfg !== defaultSampling.cfg))
           ? { steps: source.steps, cfg: source.cfg }
           : samplingForBundle(source, null, choice.bundle)
       // A Worker's own model id never goes into the 画面: it keeps the model it runs with on this computer.
       const modelBundleId = workerHost ? source.modelBundleId : choice.bundle.id
       // The run keeps what it was really generated with, so running it again repeats it.
       const snapshot = generatedSnapshot(source, generating)
+      if (snapshot && snapshot.prompt.length > STUDIO_GENERATED_PROMPT_MAX) {
+        return { error: `合并风格后的描述不能超过 ${STUDIO_GENERATED_PROMPT_MAX} 个字符` }
+      }
       const runSource: ProjectCanvas = { ...source, ...sampling, seed, modelBundleId }
       if (snapshot) runSource.generated = snapshot
       else delete runSource.generated
@@ -301,7 +310,10 @@ export function useGenerate(options: {
         }
         if (!present()) return { queued: false, error: '已取消' }
         const saved = await project.saveNow({ canvases: project.canvasesRef.current, selectedCanvasId: project.selectedRef.current })
-        if (!saved) throw new Error('项目没有保存成功，请稍后再试')
+        if (!saved) {
+          drop()
+          return fail('项目没有保存成功，请稍后再试')
+        }
         savedProjectId = saved.id
 
         let info = backend.current

@@ -3,6 +3,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { MAX_QUEUED_RUNS } from '@shared/canvasJobBranch'
 import { Ipc } from '@shared/channels'
+import { schemas } from '@shared/schemas'
 import type { Catalog, ManagedHost, ProjectCanvas } from '@shared/types'
 import { workerCanvasAdapter, type RemoteWorkerModelInventory } from '@shared/remoteWorker'
 import { workerAdapterEntries, type WorkerAdapterEntry, type WorkerModelPick } from '@renderer/pages/studio/remoteWorkerLoras'
@@ -59,6 +60,7 @@ function mount(
     workerModels?: RemoteWorkerModelInventory | null
     workerModelPick?: WorkerModelPick | null
     getWorkerModelPick?: () => WorkerModelPick | null
+    saveNow?: () => Promise<{ id: string } | null>
   } = {},
 ) {
   const backend = createMockBackend('ready')
@@ -95,7 +97,7 @@ function mount(
     setRunCanvases: (next: ProjectCanvas[] | ((previous: ProjectCanvas[]) => ProjectCanvas[])) => {
       board.current = typeof next === 'function' ? next(board.current) : next
     },
-    saveNow: async () => ({ id: 'project-1' }),
+    saveNow: options.saveNow ?? (async () => ({ id: 'project-1' })),
   } as unknown as StudioProject
   let api: ReturnType<typeof useGenerate> | null = null
   function Probe(): null {
@@ -145,6 +147,25 @@ describe('studio/useGenerate', () => {
       jobId: result.jobId,
       jobState: 'queued',
     })
+  })
+
+  it('saves combined 12,000-char layout and linked style prompts cleanly and drops the placeholder if pre-submit save fails', async () => {
+    const longLayout = withDescription(
+      canvas({ id: 'scene', seedLocked: false, inputs: { styles: { links: [{ canvasId: 'style-long' }] } } }),
+      'a'.repeat(12000),
+    )
+    const longStyle = canvas({ id: 'style-long', kind: 'style', title: '长风格', prompt: 'b'.repeat(12000) })
+    const { api, board, sent } = mount([longLayout, longStyle])
+    expect(await api().generate('scene')).toMatchObject({ queued: true })
+    expect(sent).toHaveLength(1)
+    expect(schemas.projectSave.safeParse({ name: 'long-project', canvases: board.current }).success).toBe(true)
+
+    act(() => root?.unmount())
+    uninstall?.()
+    const failedSave = mount([scene()], { saveNow: async () => null })
+    expect(await failedSave.api().generate('scene')).toEqual({ queued: false, error: '项目没有保存成功，请稍后再试' })
+    expect(failedSave.sent).toHaveLength(0)
+    expect(failedSave.board.current).toHaveLength(1)
   })
 
   it('keeps the cloud API limit for both prompt fields', async () => {
@@ -774,5 +795,54 @@ describe('studio/useGenerate on a Worker host', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('preserves explicit steps and CFG on a Worker-only few-step model when no local modelBundleId is stored', async () => {
+    const workerHost = worker({ id: 'colab-t4', name: 'Colab T4' })
+    const healInventory: RemoteWorkerModelInventory = {
+      defaultModelId: 'moss-heal-bf16',
+      models: [
+        {
+          id: 'moss-heal-bf16',
+          name: 'MOSS Heal',
+          tier: 'turbo',
+          defaults: { steps: 8, cfg: 1 },
+          installed: true,
+        },
+      ],
+      components: [],
+    }
+    // 1) Explicit Worker pick + custom sampling edits (steps=30, cfg=6) must never be overwritten back to 8/1.
+    const picked = mount([scene({ modelBundleId: undefined, steps: 30, cfg: 6 })], {
+      catalog: nothingHere(),
+      remoteHost: workerHost,
+      workerModels: healInventory,
+      workerModelPick: { id: 'moss-heal-bf16', over: undefined },
+    })
+    expect(await picked.api().generate('scene')).toMatchObject({ queued: true })
+    expect(picked.sent[0]).toMatchObject({
+      hostId: 'colab-t4',
+      steps: 30,
+      cfg: 6,
+      profile: 'base',
+      modelBinding: { bundleId: 'moss-heal-bf16' },
+    })
+
+    // 2) Even without an explicit Worker pick, user-edited steps/CFG are preserved rather than reset to 8/1.
+    act(() => root?.unmount())
+    uninstall?.()
+    const edited = mount([scene({ modelBundleId: undefined, steps: 30, cfg: 6 })], {
+      catalog: nothingHere(),
+      remoteHost: workerHost,
+      workerModels: healInventory,
+    })
+    expect(await edited.api().generate('scene')).toMatchObject({ queued: true })
+    expect(edited.sent[0]).toMatchObject({
+      hostId: 'colab-t4',
+      steps: 30,
+      cfg: 6,
+      profile: 'base',
+      modelBinding: { bundleId: 'moss-heal-bf16' },
+    })
   })
 })

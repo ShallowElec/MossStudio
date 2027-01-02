@@ -647,7 +647,7 @@ export function Board(props: BoardProps): React.JSX.Element {
       return
     }
     if ((event.ctrlKey || event.metaKey) && key === 'c' && !event.altKey && !event.shiftKey) {
-      if (event.repeat || window.getSelection()?.toString()) return
+      if (event.defaultPrevented || event.repeat || props.selectedRegionId || selectedWireId || window.getSelection()?.toString()) return
       if (copySelectedPictureRef.current()) event.preventDefault()
       return
     }

@@ -7,12 +7,15 @@ const dataRoot = useTempDataRoot()
 const elsewhere = useTempDir('mossstudio-export-target-')
 
 type Service = typeof import('@main/services/pictureExport')
+type LocalPathModule = typeof import('@main/lib/localPath')
 let service: Service
+let localPathModule: LocalPathModule
 let electron: typeof import('electron')
 
 beforeEach(async () => {
   vi.resetModules()
   service = await import('@main/services/pictureExport')
+  localPathModule = await import('@main/lib/localPath')
   // Same module graph as the freshly imported service.
   electron = await import('electron')
 })
@@ -75,6 +78,15 @@ describe('galleryPicture', () => {
     await expect(service.galleryPicture(join(dataRoot(), 'projects', 'project-1', 'assets', 'linked', 'escape.png'))).rejects.toMatchObject(
       { code: 'E_NOT_GALLERY' },
     )
+  })
+
+  it('rejects UNC paths and network-pointing links with E_NOT_GALLERY before touching realpath', async () => {
+    const asset = put(join(dataRoot(), 'projects', 'project-1', 'assets', 'ref.png'), 'png')
+    for (const target of ['\\\\evil\\share\\a.png', '\\??\\UNC\\evil\\share\\a.png']) {
+      await expect(service.galleryPicture(target)).rejects.toMatchObject({ code: 'E_NOT_GALLERY' })
+    }
+    vi.spyOn(localPathModule, 'pathLinksToNetwork').mockResolvedValueOnce(true)
+    await expect(service.galleryPicture(asset)).rejects.toMatchObject({ code: 'E_NOT_GALLERY' })
   })
 
   it.runIf(process.platform !== 'win32')('refuses a link in the gallery that points outside it', async () => {
