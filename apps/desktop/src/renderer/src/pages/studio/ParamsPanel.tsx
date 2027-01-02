@@ -204,36 +204,76 @@ export interface ParamsPanelProps {
   onOpenStage3D?: (stageCanvasId: string) => void
 }
 
+/** Persistent global inference-host switcher shown whenever remote hosts are enabled and configured. */
+function LocationBar({
+  hosts,
+  remoteHostId,
+  onRemoteHostChange,
+}: {
+  hosts: readonly ManagedHost[]
+  remoteHostId: string
+  onRemoteHostChange: (id: string) => void
+}): React.JSX.Element {
+  const remoteHost = hosts.find((host) => host.id === remoteHostId) ?? null
+  const dotClass = !remoteHost ? 'bg-ok' : remoteHost.status === 'ok' ? 'bg-ok' : remoteHost.status === 'error' ? 'bg-danger' : 'bg-warn'
+  return (
+    <div data-studio-location-bar className="flex shrink-0 items-center gap-2.5 px-5 pb-1 pt-4">
+      <div className="flex shrink-0 items-center gap-1.5">
+        <span aria-hidden="true" className={cn('size-2 shrink-0 rounded-full', dotClass)} />
+        <FieldLabel htmlFor="studio-location" className="shrink-0">
+          运行位置
+        </FieldLabel>
+      </div>
+      <div className="min-w-0 flex-1">
+        <Select id="studio-location" value={remoteHost?.id ?? ''} onChange={(event) => onRemoteHostChange(event.target.value)}>
+          <option value="">这台电脑</option>
+          {hosts.map((host) => (
+            <option key={host.id} value={host.id}>
+              {host.status === 'error' ? `${host.name}（连接不上）` : host.name}
+            </option>
+          ))}
+        </Select>
+      </div>
+    </div>
+  )
+}
+
 export function ParamsPanel(props: ParamsPanelProps): React.JSX.Element {
   const { canvas } = props
-  if (!canvas) {
-    return (
-      <div className="flex h-full flex-col justify-center">
-        <EmptyState
-          title="还没有画面"
-          description="新建一个画面，写一句描述就能开始生成。"
-          action={
-            <Button tone="primary" size="md" onClick={props.onAddCanvas}>
-              新建画面
-            </Button>
-          }
-        />
-      </div>
-    )
-  }
-  if (canvas.kind === 'image') return <ImageCardPanel canvas={canvas} onUseAsStart={props.onUseAsStart} />
-  if (canvas.kind === 'style') return <StylePanel {...props} canvas={canvas} />
-  if (canvas.kind === 'stage3d') {
-    return (
-      <Stage3DPanel
-        canvas={canvas}
-        onChange={props.onChange}
-        onCapture={(options) => props.onCaptureStage3D?.(canvas.id, options)}
-        onOpenStage={props.onOpenStage3D ? () => props.onOpenStage3D?.(canvas.id) : undefined}
+  const showLocation = props.settings?.remoteHostsEnabled === true && props.hosts.length > 0
+  const body = !canvas ? (
+    <div className="flex h-full flex-col justify-center">
+      <EmptyState
+        title="还没有画面"
+        description="新建一个画面，写一句描述就能开始生成。"
+        action={
+          <Button tone="primary" size="md" onClick={props.onAddCanvas}>
+            新建画面
+          </Button>
+        }
       />
-    )
-  }
-  return <CanvasParams {...props} canvas={canvas} />
+    </div>
+  ) : canvas.kind === 'image' ? (
+    <ImageCardPanel canvas={canvas} onUseAsStart={props.onUseAsStart} />
+  ) : canvas.kind === 'style' ? (
+    <StylePanel {...props} canvas={canvas} />
+  ) : canvas.kind === 'stage3d' ? (
+    <Stage3DPanel
+      canvas={canvas}
+      onChange={props.onChange}
+      onCapture={(options) => props.onCaptureStage3D?.(canvas.id, options)}
+      onOpenStage={props.onOpenStage3D ? () => props.onOpenStage3D?.(canvas.id) : undefined}
+    />
+  ) : (
+    <CanvasParams {...props} canvas={canvas} />
+  )
+  if (!showLocation) return body
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <LocationBar hosts={props.hosts} remoteHostId={props.remoteHostId} onRemoteHostChange={props.onRemoteHostChange} />
+      <div className="flex min-h-0 flex-1 flex-col">{body}</div>
+    </div>
+  )
 }
 
 function CanvasParams({
@@ -247,7 +287,6 @@ function CanvasParams({
   gpuInventory,
   hosts,
   remoteHostId,
-  onRemoteHostChange,
   blockers,
   waiting,
   prompt,
@@ -307,12 +346,11 @@ function CanvasParams({
   const boundMissing = Boolean(
     canvas.deviceUuid && gpuInventory && !gpuInventory.devices.some((device) => device.uuid === canvas.deviceUuid),
   )
-  const locationName = remoteHost ? remoteHost.name : '本机'
   // A Worker host brings its own model: the summary names the host, not a model of this computer.
   const workerHost = isWorkerDaemonHost(remoteHost) ? remoteHost : null
   // The collapsed row names what is inside, so a first-time user knows it opens
   // settings instead of reading the values as a status line.
-  const advancedSummary = ['种子 / CFG / 设备', seedLocked ? `种子 ${canvas.seed}` : '随机', locationName].join(' · ')
+  const advancedSummary = ['种子 / CFG / 显卡', seedLocked ? `种子 ${canvas.seed}` : '随机'].join(' · ')
 
   const sizeLabel = canvas.upscale
     ? `放大 ×${canvas.upscale.scale}`
@@ -677,24 +715,6 @@ function CanvasParams({
 
                   {inputs ? (
                     <SamplingSection canvas={canvas} features={inputs.features} worker={inputs.worker} onChange={onChange} />
-                  ) : null}
-
-                  {remoteEnabled ? (
-                    <section className="flex flex-col gap-2">
-                      <FieldLabel htmlFor="studio-location">运行位置</FieldLabel>
-                      <Select
-                        id="studio-location"
-                        value={remoteHost?.id ?? ''}
-                        onChange={(event) => onRemoteHostChange(event.target.value)}
-                      >
-                        <option value="">这台电脑</option>
-                        {hosts.map((host) => (
-                          <option key={host.id} value={host.id}>
-                            {host.status === 'error' ? `${host.name}（连接不上）` : host.name}
-                          </option>
-                        ))}
-                      </Select>
-                    </section>
                   ) : null}
 
                   {remoteHost ? (
