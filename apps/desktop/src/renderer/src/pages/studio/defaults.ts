@@ -139,7 +139,7 @@ export function qualityLabel(steps: number): string {
   return `${id === 'custom' ? '自定义' : qualityPreset(id).label} · ${steps} 步`
 }
 
-/** Nearest preset, for values that arrive from outside the panel (e.g. the assistant). */
+/** Find the closest preset without changing the canvas's actual step count. */
 export function nearestQuality(steps: number): QualityId {
   let best = QUALITY_PRESETS[0]
   for (const preset of QUALITY_PRESETS) {
@@ -176,6 +176,25 @@ export function samplingForBundle(
     return { steps: standard.steps, cfg: standard.cfg }
   }
   return { steps: current.steps, cfg: current.cfg }
+}
+
+/**
+ * Resolve steps and CFG for an external/assistant edit: exact steps (1-100)
+ * are preserved; preset step counts (8, 20, 50) apply their preset CFG when
+ * cfg is omitted, and crossing between DMD (<=8) and base (>8) resets CFG
+ * to the destination profile's default so a DMD CFG=1 never leaks into a
+ * multi-step base run.
+ */
+export function samplingForSteps(current: { steps: number; cfg: number }, raw: number, cfg?: number): { steps: number; cfg: number } {
+  const steps = Math.min(STEPS_MAX, Math.max(STEPS_MIN, Math.round(raw)))
+  if (cfg !== undefined) return { steps, cfg }
+  const matched = QUALITY_PRESETS.find((preset) => preset.steps === steps)
+  if (matched) return { steps, cfg: matched.cfg }
+  const profile = profileFor(steps)
+  if (profile !== profileFor(current.steps)) {
+    return { steps, cfg: qualityPreset(profile === 'dmd8' ? 'fast' : DEFAULT_QUALITY).cfg }
+  }
+  return { steps, cfg: current.cfg }
 }
 
 /** Seeds are stored as non-negative 31-bit integers (the project schema requires int). */

@@ -20,6 +20,7 @@ import {
   qualityLabel,
   randomSeed,
   samplingForBundle,
+  samplingForSteps,
   seedForRun,
   sizeChoiceFor,
   sizeForMegapixels,
@@ -108,7 +109,24 @@ describe('studio/defaults quality presets', () => {
     expect(profileFor(30)).toBe('base')
   })
 
-  it('snaps outside values to the nearest preset', () => {
+  it('preserves custom steps, applies preset CFG at 8/20/50, and resets CFG across DMD/base transitions', () => {
+    const base = { steps: 20, cfg: 6 }
+    expect(samplingForSteps(base, 30)).toEqual({ steps: 30, cfg: 6 })
+    expect(samplingForSteps(base, 8)).toEqual({ steps: 8, cfg: 1 })
+    expect(samplingForSteps(base, 20)).toEqual({ steps: 20, cfg: 3 })
+    expect(samplingForSteps(base, 50)).toEqual({ steps: 50, cfg: 3 })
+    expect(samplingForSteps(base, 8, 0)).toEqual({ steps: 8, cfg: 0 })
+    // Crossing out of DMD8 onto a non-preset base step resets CFG from 1 to base default (3).
+    expect(samplingForSteps({ steps: 8, cfg: 1 }, 28)).toEqual({ steps: 28, cfg: 3 })
+    expect(samplingForSteps({ steps: 8, cfg: 1 }, 9)).toEqual({ steps: 9, cfg: 3 })
+    // Crossing into DMD8 on a non-preset <=8 step resets CFG to DMD default (1).
+    expect(samplingForSteps(base, 6)).toEqual({ steps: 6, cfg: 1 })
+    expect(samplingForSteps(base, 27.8).steps).toBe(28)
+    expect(samplingForSteps(base, -1).steps).toBe(STEPS_MIN)
+    expect(samplingForSteps(base, 101).steps).toBe(STEPS_MAX)
+  })
+
+  it('finds the nearest preset for a given value', () => {
     expect(nearestQuality(1)).toBe('fast')
     expect(nearestQuality(14)).toBe('fast')
     expect(nearestQuality(15)).toBe('standard')

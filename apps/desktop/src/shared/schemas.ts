@@ -7,6 +7,7 @@ import { UPDATE_CHANNELS } from './install'
 import { mangaSeriesSaveSchema } from './manga/model'
 import { externalAgentPolicyPatchSchema } from './externalAgentPolicy'
 import { stage3DSceneSchema, stageCaptureOriginSchema } from './stage3d/schemas'
+import { REGION_CAPTION_MAX, STUDIO_NEGATIVE_MAX, STUDIO_PROMPT_MAX } from './studioLimits'
 
 const pathLike = z.string().trim().min(1, '目录路径不能为空').max(4096)
 const urlLike = z
@@ -239,7 +240,7 @@ const canvasFields = z.object({
   width: z.number().int().min(64).max(4096),
   height: z.number().int().min(64).max(4096),
   summary: z.object({
-    caption: z.string().max(4000),
+    caption: z.string().max(STUDIO_PROMPT_MAX),
     meta: z.array(z.string().max(200)).max(100),
     canvas: z.enum(['single', 'multi_panel', 'collage']),
   }),
@@ -248,7 +249,7 @@ const canvasFields = z.object({
       z.object({
         id: z.string().min(1).max(120),
         kind: z.enum(['object', 'character', 'text']),
-        caption: z.string().max(4000),
+        caption: z.string().max(REGION_CAPTION_MAX),
         text: z.string().max(4000).optional(),
         bbox: z.tuple([z.number(), z.number(), z.number(), z.number()]),
         visible: z.boolean(),
@@ -258,7 +259,7 @@ const canvasFields = z.object({
     )
     .max(200),
   prompt: z.string().max(20000),
-  negative: z.string().max(8000),
+  negative: z.string().max(STUDIO_NEGATIVE_MAX),
   seed: z.number().int(),
   steps: z.number().int().min(1).max(1000),
   cfg: z.number().min(0).max(20),
