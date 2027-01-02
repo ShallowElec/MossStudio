@@ -17,8 +17,9 @@ if (!appDir) {
 
 app.setPath('userData', mkdtempSync(join(tmpdir(), 'mossstudio-e2e-user-')))
 app.commandLine.appendSwitch('no-sandbox')
-if (process.platform === 'linux') {
+if (process.platform === 'linux' && process.argv.includes('--e2e-webgl')) {
   // Software WebGL2 under headless Xvfb (Mesa llvmpipe fails with BindToCurrentSequence on Ubuntu CI).
+  // Opt-in per spec so 2D specs stay on the fast default renderer.
   app.commandLine.appendSwitch('use-gl', 'angle')
   app.commandLine.appendSwitch('use-angle', 'swiftshader')
   app.commandLine.appendSwitch('enable-unsafe-swiftshader')

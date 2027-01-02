@@ -20,6 +20,11 @@ const electronPath = require('electron') as unknown as string
 
 export type Theme = 'light' | 'dark'
 
+export interface AppOptions {
+  /** Enable software WebGL2 (SwiftShader) under Linux Xvfb for specs that render 3D scenes. */
+  webgl?: boolean
+}
+
 export interface OpenOptions {
   scenario?: ScenarioName
   route?: string
@@ -43,7 +48,7 @@ export interface E2eApp {
   screenshot(name: string): Promise<string>
 }
 
-async function launch(): Promise<{ electron: ElectronApplication; page: Page }> {
+async function launch(options: AppOptions = {}): Promise<{ electron: ElectronApplication; page: Page }> {
   const appDir = inject('e2eAppDir')
   const env = { ...process.env } as Record<string, string>
   delete env['ELECTRON_RUN_AS_NODE']
@@ -57,7 +62,12 @@ async function launch(): Promise<{ electron: ElectronApplication; page: Page }> 
       `--e2e-app=${appDir}`,
       '--no-sandbox',
       ...(process.platform === 'linux'
-        ? ['--ozone-platform=x11', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist']
+        ? [
+            '--ozone-platform=x11',
+            ...(options.webgl
+              ? ['--e2e-webgl', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist']
+              : []),
+          ]
         : []),
     ],
     env,
@@ -87,10 +97,10 @@ export async function setWindowSize(electron: ElectronApplication, width: number
 }
 
 /** One Electron app for the enclosing describe/file. */
-export function useApp(): E2eApp {
+export function useApp(options?: AppOptions): E2eApp {
   const handle = {} as E2eApp
   beforeAll(async () => {
-    const { electron, page } = await launch()
+    const { electron, page } = await launch(options)
     const appDir = inject('e2eAppDir')
     mkdirSync(SHOTS_DIR, { recursive: true })
     let current = { width: 1600, height: 1000 }

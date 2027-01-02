@@ -4,7 +4,7 @@ import { Ipc } from '@shared/channels'
 import { useApp } from '../support/app'
 
 describe('real Electron E2E: Stage3D board card, expandable Three.js director stage, and reference capture', () => {
-  const app = useApp()
+  const app = useApp({ webgl: true })
   async function addStage(page: typeof app.page) {
     // 1. Right-click blank board -> 新建 3D 场景
     const board = page.locator('[data-board]')
