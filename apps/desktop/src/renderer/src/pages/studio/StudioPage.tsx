@@ -63,6 +63,7 @@ import {
 } from './readiness'
 import {
   canvasModelForWorkerPick,
+  findWorkerModel,
   isWorkerDaemonHost,
   parseWorkerModelPicks,
   resolveWorkerBundle,
@@ -70,7 +71,8 @@ import {
   workerAdapterFor,
   workerModelBundles,
   workerModelOrder,
-  workerModelsUnread,
+  workerModelsBlocker,
+  type WorkerModelPick,
 } from './remoteWorkerLoras'
 import { useWorkerLoras } from './useWorkerLoras'
 import { useWorkerModels } from './useWorkerModels'
@@ -287,7 +289,17 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
   const [remoteInventoryRound, setRemoteInventoryRound] = useState(0)
   const reloadRemoteInventory = useCallback(() => setRemoteInventoryRound((value) => value + 1), [])
   // The model picked on each Worker host, kept apart from the 画面's own (see canvasModelForWorkerPick).
-  const [workerPicks, setWorkerPicks] = useState(() => parseWorkerModelPicks(readStorage(WORKER_MODEL_KEY)))
+  const initialWorkerPicks = useMemo(() => parseWorkerModelPicks(readStorage(WORKER_MODEL_KEY)), [])
+  const [workerPicks, setWorkerPicks] = useState(initialWorkerPicks)
+  const workerPicksRef = useRef(initialWorkerPicks)
+  const commitWorkerModelPick = useCallback((hostId: string, pick: WorkerModelPick | null) => {
+    const picks = new Map(workerPicksRef.current)
+    if (pick) picks.set(hostId, pick)
+    else picks.delete(hostId)
+    workerPicksRef.current = picks
+    setWorkerPicks(picks)
+    writeStorage(WORKER_MODEL_KEY, JSON.stringify(Object.fromEntries(picks)))
+  }, [])
   useEffect(() => writeStorage(LEGACY_WORKER_MODEL_KEY, null), [])
   const [tool, setTool] = useState<BoardTool>('select')
   const [selectedRegionId, setSelectedRegionId] = useState<string | null>(null)
@@ -512,13 +524,14 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
       },
       onSelectBundle: (id) => {
         if (workerHost) {
-          const item = workerModels.inventory?.models.find((model) => model.id === id)
+          if (!id) {
+            commitWorkerModelPick(workerHost.id, null)
+            return
+          }
+          const item = findWorkerModel(workerModels.inventory, id)
+          if (!item) return
           const over = canvasModelForWorkerPick(item, catalog, selected?.modelBundleId)
-          const picks = new Map(workerPicks)
-          if (id) picks.set(workerHost.id, { id, over })
-          else picks.delete(workerHost.id)
-          setWorkerPicks(picks)
-          writeStorage(WORKER_MODEL_KEY, JSON.stringify(Object.fromEntries(picks)))
+          commitWorkerModelPick(workerHost.id, { id: item.id, over })
           return
         }
         setPreferredBundleId(id)
@@ -567,6 +580,7 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
   )
   const cliGpus = useMemo(() => cliGpuUuids(engineReadiness), [engineReadiness])
   const loraProfiles = useLoraProfiles()
+  // The picker cache cannot disable generation: submission rechecks misses against the Worker.
   const derived = deriveReadiness({
     canvas: generating,
     catalog: effectiveCatalog,
@@ -580,16 +594,15 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
     remoteBundleInstalled,
     remoteInventoryStatus,
     remoteInventoryError,
-    // Until a Worker's model list is read, a run would quietly go to the daemon's default model.
-    inputBlockers:
-      workerHost && !workerModels.inventory
-        ? [...inputBlockers, { id: 'worker-models', message: workerModelsUnread(workerHost.name) }]
-        : inputBlockers,
+    // Until a Worker's model list is read (or if a model-aware Worker reports zero installed models), block generation.
+    inputBlockers: (() => {
+      const workerModelIssue = workerHost ? workerModelsBlocker(workerHost.name, workerModels.inventory) : null
+      return workerModelIssue ? [...inputBlockers, { id: 'worker-models' as const, message: workerModelIssue }] : inputBlockers
+    })(),
     update,
     features: boardFeatures,
     gpus,
     cliGpus,
-    workerAdapters,
     loraProfiles,
     promptAdapters: selected ? adaptersWithStyles(selected, project.canvases) : undefined,
   })
@@ -617,6 +630,7 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
   const selectedGoing = Boolean(selectedFilm?.runs.some((item) => ACTIVE_JOB_STATES.has(item.jobState ?? '')))
   const selectedQueued = selectedFilm?.queued.length ?? 0
   const selectedFull = selectedQueued >= MAX_QUEUED_RUNS
+  const getWorkerModelPick = useCallback(() => (workerHost ? (workerPicksRef.current.get(workerHost.id) ?? null) : null), [workerHost])
   const { generate, generateMossApi } = useGenerate({
     project,
     catalog: effectiveCatalog,
@@ -627,7 +641,9 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
     remoteInventoryError,
     workerModels: workerHost ? workerModels.inventory : null,
     workerModelPick,
+    getWorkerModelPick,
     workerAdapters,
+    refreshWorkerLoras: workerLoras.refresh,
     controlAdapters,
     controlAdaptersLoaded,
     notify: toast.push,
@@ -1160,6 +1176,13 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
     remoteInventory: activeRemoteInventory,
     remoteInventoryStatus,
     remoteInventoryError,
+    workerModels: workerHost ? workerModels.inventory : null,
+    workerModelPick,
+    getWorkerModelPick,
+    workerAdapters: workerHost ? workerAdapters : undefined,
+    refreshWorkerLoras: workerLoras.refresh,
+    loraProfiles,
+    selectWorkerModelPick: commitWorkerModelPick,
     boardFeatures,
     controlAdapters,
     controlAdaptersLoaded,
@@ -1647,15 +1670,16 @@ export function StudioPage({ botMode = false }: { botMode?: boolean }): React.JS
                 // A few-step model (Turbo / Heal) brings its own steps and CFG.
                 const from = bundle.bundle
                 if (workerHost) {
-                  const item = workerModels.inventory?.models.find((model) => model.id === id)
-                  const to = item ? workerModelBundles([item])[0] : undefined
+                  if (!id) {
+                    commitWorkerModelPick(workerHost.id, null)
+                    return
+                  }
+                  const item = findWorkerModel(workerModels.inventory, id)
+                  if (!item) return
+                  const to = workerModelBundles([item])[0]
                   const over = canvasModelForWorkerPick(item, catalog, selected?.modelBundleId)
                   changeSelected((canvas) => ({ ...canvas, ...samplingForBundle(canvas, from, to), modelBundleId: over }))
-                  const picks = new Map(workerPicks)
-                  if (id) picks.set(workerHost.id, { id, over })
-                  else picks.delete(workerHost.id)
-                  setWorkerPicks(picks)
-                  writeStorage(WORKER_MODEL_KEY, JSON.stringify(Object.fromEntries(picks)))
+                  commitWorkerModelPick(workerHost.id, { id: item.id, over })
                   return
                 }
                 const to = catalog?.bundles.find((item) => item.id === id)

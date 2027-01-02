@@ -95,14 +95,19 @@ function walkSchema(node: JsonSchemaNode, visit: (current: JsonSchemaNode, path:
 }
 
 describe('shared/capabilities protocol and registry', () => {
-  it('exposes six closed remote host actions in the compact profile with registration approval', () => {
+  it('exposes seven closed remote host actions in the compact profile with registration approval', () => {
     const projected = projectCapabilities(BUILTIN_CAPABILITY_REGISTRY, { profile: 'compact', enabledFlags: { remoteHostsEnabled: true } })
     expect(projectCapabilities(BUILTIN_CAPABILITY_REGISTRY, { profile: 'compact' }).actions.some((a) => a.packId === 'remote.hosts')).toBe(
       false,
     )
     const actions = projected.actions.filter((action) => action.packId === 'remote.hosts')
-    expect(actions).toHaveLength(6)
+    expect(actions).toHaveLength(7)
     for (const action of actions) expect(action.input.additionalProperties).toBe(false)
+    expect(actions.find((action) => action.id === 'remote.hosts.models_list')).toMatchObject({
+      target: 'main',
+      effects: ['read'],
+      policyFloor: 'auto',
+    })
     expect(actions.find((action) => action.id === 'remote.hosts.lora_register')).toMatchObject({
       target: 'main',
       effects: ['write'],
@@ -114,7 +119,13 @@ describe('shared/capabilities protocol and registry', () => {
       effects: ['write'],
       policyFloor: 'approval',
     })
+    const proposalRemote = projectCapabilities(BUILTIN_CAPABILITY_REGISTRY, {
+      profile: 'proposal-only',
+      enabledFlags: { remoteHostsEnabled: true },
+    }).actions.filter((action) => action.packId === 'remote.hosts')
+    expect(proposalRemote.some((action) => action.id === 'remote.hosts.models_list')).toBe(true)
     expect(projected.skill.markdown).toContain('remote.hosts.test')
+    expect(projected.skill.markdown).toContain('remote.hosts.models_list')
   })
 
   it('computes standard SHA-256 digests deterministically in pure TypeScript', () => {
@@ -537,7 +548,8 @@ describe('shared/capabilities protocol and registry', () => {
     expect(tools).toHaveLength(25)
     assertUniqueWireNames(tools.map((t) => ({ id: t.id })))
     const originalIds = tools.flatMap((t) => t.operations.map((o) => o.originalId))
-    expect(originalIds).not.toContain('remote.hosts.models_list')
+    expect(originalIds).toContain('remote.hosts.models_list')
+    expect(resolveUnifiedTarget('host.inventory', 'models')?.operation.originalId).toBe('remote.hosts.models_list')
     // Tools whose leaf schemas carry a business `kind` field must never route via `kind`.
     expect(COMPUTE_AND_MODEL_TOOLS.find((t) => t.id === 'model.delete')?.routingParam).toBeUndefined()
     expect(COMPUTE_AND_MODEL_TOOLS.find((t) => t.id === 'model.transfer')?.routingParam).toBe('op')

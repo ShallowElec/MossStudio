@@ -19,11 +19,11 @@ import type { RemoteWorkerModelInventory } from '@shared/remoteWorker'
 import { isBundleInRemoteInventory, isWorkerRun, resolveBundle, sshAdapterBlockers, type RemoteModelInventoryView } from './readiness'
 import {
   isWorkerDaemonHost,
-  missingWorkerAdapters,
   resolveWorkerBundle,
+  workerLoraProblem,
   workerModelOrder,
-  workerModelsUnread,
-  type WorkerAdapterEntry,
+  workerModelsBlocker,
+  type WorkerLoraCheck,
   type WorkerModelPick,
 } from './remoteWorkerLoras'
 import { generatedSnapshot, generationCanvas, nodeBlockers, styleLoraNote, withUpscaleSize } from './nodes'
@@ -106,8 +106,10 @@ export function useGenerate(options: {
   workerModels?: RemoteWorkerModelInventory | null
   /** The model last picked on the picked Worker host; the 画面 keeps a model of this computer's library. */
   workerModelPick?: WorkerModelPick | null
-  /** The LoRA the picked Worker host has; null or absent while unknown (never reported missing then). */
-  workerAdapters?: readonly WorkerAdapterEntry[] | null
+  /** Live getter for the active Worker model pick so back-to-back tool calls never read stale React state. */
+  getWorkerModelPick?: () => WorkerModelPick | null
+  workerAdapters?: WorkerLoraCheck['workerAdapters']
+  refreshWorkerLoras?: WorkerLoraCheck['refreshWorkerLoras']
   /** Registered control adapters (a canvas's control adapter id resolves to its file). */
   controlAdapters?: readonly ControlAdapterEntry[]
   controlAdaptersLoaded?: boolean
@@ -154,8 +156,10 @@ export function useGenerate(options: {
 
       // A Worker host resolves against the real models detected on that Worker daemon.
       const workerHost = isWorkerDaemonHost(remoteHost) ? remoteHost : null
-      const { workerModels, workerModelPick } = latest.current
-      if (workerHost && !workerModels) return { error: workerModelsUnread(workerHost.name) }
+      const { workerModels } = latest.current
+      const workerModelPick = latest.current.getWorkerModelPick ? latest.current.getWorkerModelPick() : latest.current.workerModelPick
+      const workerModelIssue = workerHost ? workerModelsBlocker(workerHost.name, workerModels) : null
+      if (workerModelIssue) return { error: workerModelIssue }
       const choice = workerHost
         ? resolveWorkerBundle(workerHost, workerModels, workerModelOrder(workerModelPick, source.modelBundleId, preferredBundleId), catalog)
         : resolveBundle(catalog, source.modelBundleId, preferredBundleId)
@@ -174,27 +178,21 @@ export function useGenerate(options: {
       const adapters = normalizeCanvasAdapters(generating.adapters).filter((adapter) => adapter.strength > 0)
       // A 风格's LoRA count too; the message says where they come from.
       const fromStyles = styleLoraNote(source, canvases)
-      if (workerHost) {
-        // Checked against the Worker's own list; unknown is left to the Worker when the job starts.
-        const entries = latest.current.workerAdapters
-        const absent = missingWorkerAdapters(adapters, entries)
-        if (absent.length) {
-          const names = absent.map((item) => `「${entries?.find((entry) => entry.id === item.id)?.name ?? item.path ?? item.id}」`)
-          return { error: `「${workerHost.name}」上没有登记 LoRA ${names.join('')}，请移除或在 LoRA 列表里登记${fromStyles}` }
+      if (!workerHost) {
+        if (remoteHost && !worker && adapters.length) {
+          const [problem] = sshAdapterBlockers(
+            adapters,
+            catalog?.adapters,
+            remoteHost,
+            latest.current.remoteInventoryStatus,
+            latest.current.remoteInventoryError,
+          )
+          if (problem) return { error: `${problem.message}${fromStyles}` }
+        } else {
+          const missing = adapterStatuses(adapters, catalog?.adapters).filter((item) => !item.installed)
+          if (missing.length)
+            return { error: `LoRA ${missing.map((item) => `「${item.name}」`).join('')}找不到了，请移除或到模型库重新安装${fromStyles}` }
         }
-      } else if (remoteHost && !worker && adapters.length) {
-        const [problem] = sshAdapterBlockers(
-          adapters,
-          catalog?.adapters,
-          remoteHost,
-          latest.current.remoteInventoryStatus,
-          latest.current.remoteInventoryError,
-        )
-        if (problem) return { error: `${problem.message}${fromStyles}` }
-      } else {
-        const missing = adapterStatuses(adapters, catalog?.adapters).filter((item) => !item.installed)
-        if (missing.length)
-          return { error: `LoRA ${missing.map((item) => `「${item.name}」`).join('')}找不到了，请移除或到模型库重新安装${fromStyles}` }
       }
       // Regions are laid out on the first-pass size.
       // generationCanvas already holds the 风格's LoRA, so their trigger words are added too.
@@ -214,7 +212,7 @@ export function useGenerate(options: {
       const seed = seedMode === 'same' ? shownSeed : seedMode === 'new' ? randomSeed() : seedForRun(source)
       // A canvas that never picked a model runs with the one it resolves to; a few-step
       // model (Turbo / Heal) then brings its own steps and CFG, as picking it by hand does.
-      const hasRealWorkerModel = Boolean(workerHost && workerModels?.models.length)
+      const hasRealWorkerModel = Boolean(workerHost && !workerModels?.unsupported && !choice.bundle.id.startsWith('remote-worker:'))
       const sampling =
         source.modelBundleId || (workerHost && !hasRealWorkerModel)
           ? { steps: source.steps, cfg: source.cfg }
@@ -277,6 +275,15 @@ export function useGenerate(options: {
       let submitTimedOut = false
       let savedProjectId: string | undefined
       try {
+        // A queued run belongs to its original host. Never check it against another host's inventory.
+        if (isWorkerDaemonHost(remoteHost) && remoteHost.id === latest.current.remoteHost?.id && run.adapters.length) {
+          const problem = await workerLoraProblem(remoteHost.name, run.adapters, latest.current)
+          if (!present()) return { queued: false, error: '已取消' }
+          if (problem) {
+            drop()
+            return fail(problem + styleLoraNote(source, canvases))
+          }
+        }
         // Pictures and sampling choices are checked against the engine this run goes to.
         const worker = isWorkerRun(run.bundle, remoteHost)
         const features =

@@ -104,7 +104,7 @@ const NATIVE_TOOL_PROPERTIES: Readonly<Record<string, Record<string, unknown>>> 
     slug: { type: 'string', description: 'Custom skill slug to delete.' },
   },
   'host.inventory': {
-    hostId: { type: 'string', description: 'Target remote host id (for op="ssh_scan" or op="loras").' },
+    hostId: { type: 'string', description: 'Target remote host id (for op="models", op="ssh_scan", or op="loras").' },
   },
 }
 

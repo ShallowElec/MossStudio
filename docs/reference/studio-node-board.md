@@ -150,7 +150,7 @@ A recipe this computer cannot run is left out of the menu and the row, and the r
 | `model-engine` | A CLI engine and a bundle that is not a bf16 MOSS-Image bundle folder (`shared/cliEngine.ts` `cliBundleProblem`) | 去下载 |
 | `engine` | The local engine is not ready or still installing (引擎正在安装 · N%) | 去准备 (`/setup`) before first-run setup is done, else 去设置 (`/settings/devices`) |
 | `remote-path` | The chosen remote host has no model path | 去设置 |
-| `adapters` | A LoRA on the canvas is not installed locally, not downloaded on the chosen SSH host, or not registered on the chosen Worker host | 去模型库 / 去下载 (with `?tab=lora&hostId=…` for SSH) |
+| `adapters` | A local LoRA is not installed or an SSH host lacks a downloaded catalog LoRA. Worker submission and diagnosis recheck cache misses against the host before reporting an unregistered LoRA; the picker cache alone cannot disable 生成. | 去模型库 / 去下载 (with `?tab=lora&hostId=…` for SSH); register or remove on a Worker |
 | `remote-adapters`, `lora-unsupported` | On an SSH host while its LoRA inventory is loading/failed or when a local-only LoRA is selected; or with an engine without `lora` | none; wait, retry or remove the LoRA |
 | `input-source`, `input-adapter`, `input-unsupported`, `input-invalid` | From `resolveJobInputs` and `studio/nodes.ts` `nodeBlockers`: a source gone or not generated yet, a missing adapter, an input or sampling choice the engine lacks, a 放大 without 原图 or one that cannot grow | 去添加 for a lost adapter |
 | `prompt` | The compiled prompt is invalid (`studio/prompt.ts` `compileCanvasPrompt`) | none |

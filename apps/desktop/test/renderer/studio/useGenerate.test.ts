@@ -6,8 +6,11 @@ import { Ipc } from '@shared/channels'
 import type { Catalog, ManagedHost, ProjectCanvas } from '@shared/types'
 import { workerCanvasAdapter, type RemoteWorkerModelInventory } from '@shared/remoteWorker'
 import { workerAdapterEntries, type WorkerAdapterEntry, type WorkerModelPick } from '@renderer/pages/studio/remoteWorkerLoras'
+import { createRendererCapabilityHost } from '@renderer/lib/capabilities'
+import { registerStudioCapabilities, type StudioCapabilityDeps } from '@renderer/pages/studio/studioCapabilities'
 import { catalogFixture, createMockBackend, SFT_BUNDLE_IDS } from '@test/mocks/backend'
 import { SUBMIT_TIMEOUT_MS, useGenerate } from '@renderer/pages/studio/useGenerate'
+import { useWorkerLoras, type WorkerLoras } from '@renderer/pages/studio/useWorkerLoras'
 import { dropRun, queuedRunsOf, runsOf } from '@renderer/pages/studio/runs'
 import type { StudioProject } from '@renderer/pages/studio/useStudioProject'
 import { withDescription } from '@renderer/pages/studio/prompt'
@@ -51,9 +54,11 @@ function mount(
     remoteInventoryStatus?: 'loading' | 'error' | 'ready'
     remoteInventoryError?: string | null
     workerAdapters?: readonly WorkerAdapterEntry[] | null
+    refreshWorkerLoras?: WorkerLoras['refresh']
     /** What the Worker daemon lists; an older daemon's answer unless given. */
     workerModels?: RemoteWorkerModelInventory | null
     workerModelPick?: WorkerModelPick | null
+    getWorkerModelPick?: () => WorkerModelPick | null
   } = {},
 ) {
   const backend = createMockBackend('ready')
@@ -103,8 +108,10 @@ function mount(
       remoteInventoryStatus: options.remoteInventoryStatus,
       remoteInventoryError: options.remoteInventoryError,
       workerAdapters: options.workerAdapters,
+      refreshWorkerLoras: options.refreshWorkerLoras,
       workerModels: options.workerModels === undefined ? { models: [], components: [], unsupported: true } : options.workerModels,
       workerModelPick: options.workerModelPick,
+      getWorkerModelPick: options.getWorkerModelPick,
       notify,
     })
     return null
@@ -138,6 +145,18 @@ describe('studio/useGenerate', () => {
       jobId: result.jobId,
       jobState: 'queued',
     })
+  })
+
+  it('keeps the cloud API limit for both prompt fields', async () => {
+    const long = 'p'.repeat(4001)
+    const { api, board, backend } = mount([withDescription(scene(), long)])
+    expect(await api().generateMossApi('moss-image-sft-1.0', false)).toEqual({
+      queued: false,
+      error: 'MOSS Image 提示词不能超过 4000 个字符',
+    })
+    board.current = [scene({ negative: long })]
+    expect(await api().generateMossApi('moss-image-sft-1.0', false)).toEqual({ queued: false, error: '反向提示词不能超过 4000 个字符' })
+    expect(backend.callsTo(Ipc.modelApiMossImageGenerate)).toHaveLength(0)
   })
 
   it('does not silently send image-based canvases to the text-only MOSS Image API', async () => {
@@ -328,13 +347,63 @@ describe('studio/useGenerate on a Worker host', () => {
     expect(sent).toEqual([])
   })
 
+  it('rechecks a stale Worker list once and sends a newly registered LoRA with its original path', async () => {
+    const id = 'styles/new.safetensors'
+    const adapters = [workerCanvasAdapter(id, 0.7)]
+    const refreshWorkerLoras = vi.fn(async () => [{ id, name: 'New', sizeBytes: 1, registered: true }])
+    const { api, sent } = mount([scene({ adapters })], { remoteHost: worker(), workerAdapters: entries, refreshWorkerLoras })
+    expect(await api().generate('scene')).toMatchObject({ queued: true })
+    expect(refreshWorkerLoras).toHaveBeenCalledTimes(1)
+    expect(sent).toEqual([expect.objectContaining({ hostId: 'h1', adapters })])
+  })
+
+  it('distinguishes a fresh empty Worker list from a failed lookup', async () => {
+    const start = scene({ adapters: [{ id: 'new.safetensors', strength: 1 }] })
+    const refreshWorkerLoras = vi.fn<WorkerLoras['refresh']>().mockResolvedValueOnce([]).mockResolvedValueOnce(null)
+    const { api, sent, board } = mount([start], { remoteHost: worker(), workerAdapters: [], refreshWorkerLoras })
+    expect(await api().generate()).toEqual({
+      queued: false,
+      error: '「render-box」上没有登记 LoRA 「new.safetensors」，请移除或在 LoRA 列表里登记',
+    })
+    expect(board.current).toHaveLength(1)
+    expect(sent).toHaveLength(0)
+    expect(await api().generate()).toMatchObject({ queued: true })
+    expect(refreshWorkerLoras).toHaveBeenCalledTimes(2)
+  })
+
+  it('discards late Worker responses after switching hosts and returns the refreshed list', async () => {
+    const backend = createMockBackend('workerHost')
+    uninstall = backend.install()
+    const held = backend.hold(Ipc.remoteWorkerLoras)
+    let loras!: WorkerLoras
+    function Probe({ id }: { id: string }): null {
+      loras = useWorkerLoras(id)
+      return null
+    }
+    root = createRoot(document.createElement('div'))
+    act(() => root!.render(createElement(Probe, { id: 'old' })))
+    await held.called
+    await act(async () => root!.render(createElement(Probe, { id: 'worker-1' })))
+    await act(async () => held.release([]))
+    expect(loras.items?.map((item) => item.id)).toEqual(['styles/ink.safetensors'])
+    await call(Ipc.remoteWorkerLoraRegister, { hostId: 'worker-1', id: 'styles/wash.safetensors', action: 'register' })
+    await act(async () => {
+      expect(await loras.refresh()).toEqual(backend.state.agents.workerLoras)
+    })
+    expect(loras.items).toEqual(backend.state.agents.workerLoras)
+    expect(loras.loading).toBe(false)
+    expect(backend.callsTo(Ipc.remoteWorkerLoras)).toEqual([{ hostId: 'old' }, { hostId: 'worker-1' }, { hostId: 'worker-1' }])
+  })
+
   it('refuses a LoRA the Worker has not registered, naming the host', async () => {
     const start = scene({ adapters: [{ id: 'old.safetensors', strength: 1 }] })
-    const { api, sent } = mount([start], { catalog: nothingHere(), remoteHost: worker(), workerAdapters: entries })
+    const refreshWorkerLoras = vi.fn(async () => [{ id: 'old.safetensors', name: 'Old', sizeBytes: 1, registered: false }])
+    const { api, sent } = mount([start], { catalog: nothingHere(), remoteHost: worker(), workerAdapters: entries, refreshWorkerLoras })
     expect(await api().generate('scene')).toEqual({
       queued: false,
       error: '「render-box」上没有登记 LoRA 「Old」，请移除或在 LoRA 列表里登记',
     })
+    expect(refreshWorkerLoras).toHaveBeenCalledTimes(1)
     expect(sent).toHaveLength(0)
   })
 
@@ -375,10 +444,119 @@ describe('studio/useGenerate on a Worker host', () => {
     expect(sent[0]).toMatchObject({ modelBinding: { bundleId: 'sft-int8' } })
   })
 
-  it('waits until the Worker’s model list is read rather than run its default model', async () => {
-    const { api, sent } = mount([scene()], { remoteHost: worker(), workerModels: null })
-    expect(await api().generate('scene')).toEqual({ queued: false, error: '还没有读到「render-box」上的模型，请稍后再试' })
-    expect(sent).toHaveLength(0)
+  it('waits until the Worker’s model list is read and blocks supported Workers with zero installed models', async () => {
+    const unread = mount([scene()], { remoteHost: worker(), workerModels: null })
+    expect(await unread.api().generate('scene')).toEqual({ queued: false, error: '还没有读到「render-box」上的模型，请稍后再试' })
+    expect(unread.sent).toHaveLength(0)
+
+    for (const empty of [
+      { models: [], components: [] },
+      { models: [{ id: 'gone', name: 'Gone', installed: false }], components: [] },
+    ] as RemoteWorkerModelInventory[]) {
+      act(() => root?.unmount())
+      uninstall?.()
+      const blocked = mount([scene()], { remoteHost: worker(), workerModels: empty })
+      expect(await blocked.api().generate('scene')).toEqual({ queued: false, error: '「render-box」上还没有检测到可用模型' })
+      expect(blocked.sent).toHaveLength(0)
+    }
+  })
+
+  it('switches Worker models via MCP set_model and immediately submits matching modelBinding without a React re-render', async () => {
+    const workerHost = worker({ id: 'colab-t4', name: 'Colab T4' })
+    const multiInventory: RemoteWorkerModelInventory = {
+      defaultModelId: 'moss-base',
+      models: [
+        { id: 'moss-base', name: 'MOSS Base', catalogBundleId: 'moss-base', installed: true },
+        { id: 'worker-file:mossyume_v02', name: 'MossYume v0.2', installed: true },
+      ],
+      components: [],
+    }
+    let livePick: WorkerModelPick | null = null
+    const catalog = catalogFixture({ installed: SFT_BUNDLE_IDS })
+    const { api, board, sent } = mount([scene({ modelBundleId: 'moss-sft' })], {
+      catalog,
+      remoteHost: workerHost,
+      workerModels: multiInventory,
+      getWorkerModelPick: () => livePick,
+    })
+
+    const capHost = createRendererCapabilityHost()
+    const capDeps: StudioCapabilityDeps = {
+      project: {
+        projectId: 'project-1',
+        projectName: '测试',
+        canvasesRef: board,
+        selectedRef: { current: 'scene' },
+        setCanvases: (next) => {
+          board.current = typeof next === 'function' ? next(board.current) : next
+        },
+        updateCanvas: (id, patch) => {
+          board.current = board.current.map((item) =>
+            item.id === id ? (typeof patch === 'function' ? patch(item) : { ...item, ...patch }) : item,
+          )
+        },
+        select: () => undefined,
+        removeCanvas: () => 0,
+      },
+      cancelJob: vi.fn(async () => undefined),
+      catalog,
+      preferredBundleId: null,
+      engineReadiness: null,
+      settings: null,
+      update: null,
+      remoteHost: workerHost,
+      workerModels: multiInventory,
+      getWorkerModelPick: () => livePick,
+      selectWorkerModelPick: (_hostId, next) => {
+        livePick = next
+      },
+      boardFeatures: null,
+      controlAdapters: [],
+      controlAdaptersLoaded: true,
+      gpuInventory: null,
+      jobs: [],
+      problems: () => [],
+    }
+    const dispose = registerStudioCapabilities(() => capDeps, capHost)
+    try {
+      // 1) Select custom Worker model -> diagnose -> generate immediately (no re-render).
+      const pickYume = await capHost.execute({
+        id: 'c1',
+        name: 'studio.sampling.set_model',
+        arguments: JSON.stringify({ modelBundleId: 'worker-file:mossyume_v02' }),
+      })
+      expect(pickYume.ok).toBe(true)
+      const diagYume = JSON.parse((await capHost.execute({ id: 'c2', name: 'studio.board.diagnose', arguments: '{}' })).content) as {
+        ready: boolean
+        bundleId: string
+        hostId: string
+      }
+      expect(diagYume).toMatchObject({ ready: true, hostId: 'colab-t4', bundleId: 'worker-file:mossyume_v02' })
+      expect(await api().generate('scene')).toMatchObject({ queued: true })
+
+      // 2) Switch back to moss-base -> diagnose -> generate immediately.
+      const pickBase = await capHost.execute({
+        id: 'c3',
+        name: 'studio.sampling.set_model',
+        arguments: JSON.stringify({ modelBundleId: 'moss-base' }),
+      })
+      expect(pickBase.ok).toBe(true)
+      const diagBase = JSON.parse((await capHost.execute({ id: 'c4', name: 'studio.board.diagnose', arguments: '{}' })).content) as {
+        ready: boolean
+        bundleId: string
+        hostId: string
+      }
+      expect(diagBase).toMatchObject({ ready: true, hostId: 'colab-t4', bundleId: 'moss-base' })
+      expect(await api().generate('scene')).toMatchObject({ queued: true })
+
+      expect(sent).toHaveLength(2)
+      expect(sent[0]).toMatchObject({ hostId: 'colab-t4', modelBinding: { bundleId: 'worker-file:mossyume_v02' } })
+      expect(sent[1]).toMatchObject({ hostId: 'colab-t4', modelBinding: { bundleId: 'moss-base' } })
+      // The project canvas never persists a worker-file:* id.
+      expect(board.current.find((item) => item.id === 'scene')?.modelBundleId).toBe('moss-sft')
+    } finally {
+      dispose()
+    }
   })
 
   it('treats a LoRA at strength 0 as off on this computer: not required, not sent', async () => {

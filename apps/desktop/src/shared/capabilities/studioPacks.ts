@@ -67,7 +67,15 @@ export const STUDIO_ACTION_SCHEMAS = {
     meta: summaryMeta,
     width: z.number().int().min(256).max(2048).optional().describe('Canvas width in pixels, snapped to 16 px.'),
     height: z.number().int().min(256).max(2048).optional().describe('Canvas height in pixels, snapped to 16 px.'),
-    modelBundleId: z.string().trim().min(1).max(160).optional().describe('Optional model bundle id to bind to the new canvas.'),
+    modelBundleId: z
+      .string()
+      .trim()
+      .min(1)
+      .max(160)
+      .optional()
+      .describe(
+        'Optional model bundle id (from the installed catalog, or a Worker model id / catalogBundleId from remote.hosts.models_list when a Worker host is active) to bind to the new canvas.',
+      ),
     select: z.boolean().optional().describe('True to select the created canvas (default true).'),
   }),
   'studio.cards.duplicate': z.strictObject({
@@ -220,7 +228,14 @@ export const STUDIO_ACTION_SCHEMAS = {
   'studio.sampling.set': TOOL_SCHEMAS.studio_set_sampler,
   'studio.sampling.set_model': z.strictObject({
     canvasId: optionalCanvasId,
-    modelBundleId: z.string().trim().min(1).max(160).describe('Model bundle id from the installed catalog.'),
+    modelBundleId: z
+      .string()
+      .trim()
+      .min(1)
+      .max(160)
+      .describe(
+        'Model bundle id from the installed catalog, or a detected Worker model id / catalogBundleId from remote.hosts.models_list when a Worker host is active.',
+      ),
   }),
   'studio.sampling.set_loras': z.strictObject({
     canvasId: optionalCanvasId,
@@ -976,7 +991,8 @@ export const STUDIO_CAPABILITY_PACKS: readonly BuiltinCapabilityPack[] = [
       {
         id: 'studio.sampling.set_model',
         title: '切换模型',
-        description: 'Bind an installed model bundle to a layout Canvas and adopt its recommended sampling defaults when applicable.',
+        description:
+          'Bind an installed model bundle (or a detected model on the active Worker host) to a layout Canvas and adopt its recommended sampling defaults when applicable.',
         inputSchema: STUDIO_ACTION_SCHEMAS['studio.sampling.set_model'],
         target: 'renderer',
         scope: 'project',

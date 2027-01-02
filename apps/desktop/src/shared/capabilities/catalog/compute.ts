@@ -83,9 +83,21 @@ export const COMPUTE_AND_MODEL_TOOLS: readonly UnifiedToolSpec[] = [
     domain: 'compute',
     group: '算力与模型',
     title: '查询远程主机模型与 LoRA',
-    description: 'List remote Worker LoRAs or scan remote SSH host models and active downloads.',
+    description: 'List remote Worker models or LoRAs, or scan remote SSH host models and active downloads.',
     lazyCore: false,
     operations: [
+      defineOperation({
+        op: 'models',
+        originalId: 'remote.hosts.models_list',
+        title: '列出远程模型',
+        effects: ['read'],
+        policyFloor: 'auto',
+        idempotent: true,
+        target: 'main',
+        scope: 'application',
+        packId: 'remote.hosts',
+        featureFlag: 'remoteHostsEnabled',
+      }),
       defineOperation({
         op: 'loras',
         originalId: 'remote.hosts.loras_list',
