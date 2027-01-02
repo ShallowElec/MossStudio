@@ -635,20 +635,28 @@ export const useApp = create<AppStore>((set, get) => {
       if (onboardingCompletionTask) return onboardingCompletionTask
       const state = get().settings?.onboardingState
       if (state === 'completed' || state === 'dismissed') return false
-      set({ onboardingCompleting: true })
-      const task = (async (): Promise<boolean> => {
-        if (options?.recordFeedback) {
-          void call(Ipc.feedbackRecordUsage, { flow: 'setup', outcome: 'ok' }).catch(() => undefined)
-        }
-        await get().saveSettings({ onboardingState: 'completed' })
-        return true
-      })().finally(() => {
-        if (onboardingCompletionTask === task) {
-          onboardingCompletionTask = null
-          set({ onboardingCompleting: false })
-        }
+      // Register the shared promise before notifying subscribers so synchronous re-entrancy joins the same write.
+      let startTask!: () => void
+      const started = new Promise<void>((resolve) => {
+        startTask = resolve
       })
+      const task = started
+        .then(() => get().saveSettings({ onboardingState: 'completed' }))
+        .then(() => {
+          if (options?.recordFeedback) {
+            void call(Ipc.feedbackRecordUsage, { flow: 'setup', outcome: 'ok' }).catch(() => undefined)
+          }
+          return true
+        })
+        .finally(() => {
+          if (onboardingCompletionTask === task) {
+            onboardingCompletionTask = null
+            set({ onboardingCompleting: false })
+          }
+        })
       onboardingCompletionTask = task
+      set({ onboardingCompleting: true })
+      startTask()
       return task
     },
 

@@ -4,7 +4,7 @@ import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-rou
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { Events, Ipc } from '@shared/channels'
 import type { DownloadTask } from '@shared/types'
-import { engineDownloadFixture, engineReadyFixture, engineVersionFixture } from '../../mocks/backend'
+import { engineDownloadFixture, engineMissingFixture, engineReadyFixture, engineVersionFixture } from '../../mocks/backend'
 import { flush, loadStore } from '../../helpers/renderer'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -30,6 +30,7 @@ afterEach(() => {
 
 interface MountHandle {
   backend: Awaited<ReturnType<typeof loadStore>>['backend']
+  useApp: Awaited<ReturnType<typeof loadStore>>['useApp']
   store: Awaited<ReturnType<typeof loadStore>>['store']
   container: HTMLElement
   navigateTo: (to: string) => Promise<void>
@@ -38,7 +39,7 @@ interface MountHandle {
 }
 
 async function mountSetupWithChip(initialRoute = '/setup'): Promise<MountHandle> {
-  const { backend, store } = await loadStore('engineInstalling')
+  const { backend, useApp, store } = await loadStore('engineInstalling')
   await store().init()
   const { ToastProvider } = await import('@renderer/components/ui')
   const { PreparationChip } = await import('@renderer/components/shell/PreparationChip')
@@ -89,6 +90,7 @@ async function mountSetupWithChip(initialRoute = '/setup'): Promise<MountHandle>
 
   return {
     backend,
+    useApp,
     store,
     container: container!,
     visited,
@@ -427,5 +429,222 @@ describe('SetupPage and PreparationChip completion handoff', () => {
     expect(backend.state.settings.onboardingState).toBe('completed')
     expect(settingsUpdates(backend).filter((call) => call.onboardingState === 'completed')).toHaveLength(1)
     expect(document.body.textContent).toContain('模型准备好了，可以生成了')
+  })
+
+  it('navigates to /home when dismissal fails after overlapping completion save succeeds', async () => {
+    const { backend, store, container } = await mountSetupWithChip()
+    await act(async () => {
+      emitProgress(backend)
+      await flush(6)
+    })
+
+    const heldComplete = backend.hold(Ipc.settingsUpdate)
+    await act(async () => {
+      finishDownloads(backend)
+      await heldComplete.called
+    })
+
+    const heldDismiss = backend.hold(Ipc.settingsUpdate)
+    await act(async () => {
+      findButton(container, '稍后').click()
+      await heldDismiss.called
+    })
+
+    await act(async () => {
+      await heldComplete.release()
+      await flush(6)
+    })
+    expect(container.querySelector('[data-current-route]')?.getAttribute('data-current-route')).toBe('/setup')
+
+    await act(async () => {
+      await heldDismiss.reject({ code: 'E_WRITE', message: 'dismiss save failed' })
+      await flush(10)
+    })
+
+    expect(container.querySelector('[data-current-route]')?.getAttribute('data-current-route')).toBe('/home')
+    expect(store().settings?.onboardingState).toBe('completed')
+    expect(backend.state.settings.onboardingState).toBe('completed')
+    expect(settingsUpdates(backend).filter((call) => call.onboardingState === 'completed')).toHaveLength(1)
+  })
+
+  it('recovers with retry UI when both overlapping completion and dismissal fail', async () => {
+    const { backend, store, container } = await mountSetupWithChip()
+    await act(async () => {
+      emitProgress(backend)
+      await flush(6)
+    })
+
+    const heldComplete = backend.hold(Ipc.settingsUpdate)
+    await act(async () => {
+      finishDownloads(backend)
+      await heldComplete.called
+    })
+
+    const heldDismiss = backend.hold(Ipc.settingsUpdate)
+    await act(async () => {
+      findButton(container, '稍后').click()
+      await heldDismiss.called
+    })
+
+    await act(async () => {
+      await heldComplete.reject({ code: 'E_WRITE', message: 'complete save failed' })
+      await flush(6)
+    })
+
+    // Fail the immediate recovery save once so retry UI appears, then verify manual retry finishes setup.
+    backend.fail(Ipc.settingsUpdate, { code: 'E_WRITE', message: 'still locked' }, { times: 1 })
+    await act(async () => {
+      await heldDismiss.reject({ code: 'E_WRITE', message: 'dismiss save failed' })
+      await flush(10)
+    })
+
+    expect(container.querySelector('[data-current-route]')?.getAttribute('data-current-route')).toBe('/setup')
+    const retryButton = container.querySelector('[data-setup-finish-error] button') as HTMLButtonElement | null
+    expect(retryButton).not.toBeNull()
+
+    await act(async () => {
+      retryButton!.click()
+      await flush(10)
+    })
+
+    expect(container.querySelector('[data-current-route]')?.getAttribute('data-current-route')).toBe('/home')
+    expect(store().settings?.onboardingState).toBe('completed')
+    expect(backend.state.settings.onboardingState).toBe('completed')
+  })
+
+  it('re-checks when engine becomes ready during an in-flight recheck that returns stale ready:false', async () => {
+    const { backend, store, container } = await mountSetupWithChip()
+    await act(async () => {
+      emitProgress(backend)
+      await flush(6)
+    })
+
+    await act(async () => {
+      findButton(container, '先去看看').click()
+      await flush(8)
+    })
+
+    let engineBecameReady = false
+    const pendingStale: Array<() => void> = []
+    backend.handle(Ipc.onboardingStatus, () => {
+      if (!engineBecameReady) {
+        return new Promise((resolve) => {
+          pendingStale.push(() => resolve({ ready: false, steps: [] }))
+        })
+      }
+      return { ready: true, steps: [] }
+    })
+
+    await act(async () => {
+      finishDownloads(backend, false)
+      await flush(6)
+    })
+    expect(pendingStale.length).toBeGreaterThan(0)
+
+    // Let readiness flip to ready while the in-flight recheck is still unresolved.
+    engineBecameReady = true
+    await act(async () => {
+      backend.state.engineReadiness = engineReadyFixture()
+      backend.state.engineVersions = [engineVersionFixture()]
+      await store().refreshEngineReadiness()
+      await flush(4)
+    })
+
+    // Resolve the stale ready:false response now; chip must discard it and perform a fresh recheck.
+    await act(async () => {
+      while (pendingStale.length) pendingStale.shift()!()
+      await flush(12)
+    })
+
+    expect(container.querySelector('[data-current-route]')?.getAttribute('data-current-route')).toBe('/studio')
+    expect(store().settings?.onboardingState).toBe('completed')
+    expect(backend.state.settings.onboardingState).toBe('completed')
+    expect(settingsUpdates(backend).filter((call) => call.onboardingState === 'completed')).toHaveLength(1)
+  })
+
+  it('discards a stale ready:true recheck when engine becomes unavailable mid-flight', async () => {
+    const { backend, store, container } = await mountSetupWithChip()
+    await act(async () => {
+      emitProgress(backend)
+      await flush(6)
+    })
+
+    await act(async () => {
+      findButton(container, '先去看看').click()
+      await flush(8)
+    })
+
+    let engineBecameMissing = false
+    const staleTrueResolvers: Array<() => void> = []
+    backend.handle(Ipc.onboardingStatus, () => {
+      if (!engineBecameMissing) {
+        return new Promise((resolve) => {
+          staleTrueResolvers.push(() => resolve({ ready: true, steps: [] }))
+        })
+      }
+      return { ready: false, steps: [] }
+    })
+
+    await act(async () => {
+      finishDownloads(backend, true)
+      await flush(6)
+    })
+    expect(staleTrueResolvers.length).toBeGreaterThan(0)
+
+    // Engine becomes missing before the in-flight ready:true response arrives.
+    engineBecameMissing = true
+    await act(async () => {
+      backend.state.engineReadiness = engineMissingFixture()
+      backend.state.engineVersions = []
+      await store().refreshEngineReadiness()
+      await flush(4)
+    })
+
+    await act(async () => {
+      while (staleTrueResolvers.length) staleTrueResolvers.shift()!()
+      await flush(12)
+    })
+
+    expect(store().settings?.onboardingState).toBe('active')
+    expect(backend.state.settings.onboardingState).toBe('active')
+    expect(settingsUpdates(backend).filter((call) => call.onboardingState === 'completed')).toHaveLength(0)
+    expect(document.body.textContent).not.toContain('模型准备好了，可以生成了')
+  })
+
+  it('deduplicates synchronous store subscriber re-entrancy and records setup ok feedback only once after persistence succeeds', async () => {
+    const { backend, useApp, store } = await loadStore('engineInstalling')
+    await store().init()
+
+    let reentered: Promise<boolean> | null = null
+    const unsubscribe = useApp.subscribe((state, prev) => {
+      if (!prev.onboardingCompleting && state.onboardingCompleting && !reentered) {
+        reentered = store().completeOnboarding({ recordFeedback: true })
+      }
+    })
+
+    // First attempt fails -> must NOT record feedback ok.
+    backend.fail(Ipc.settingsUpdate, { code: 'E_WRITE', message: 'save failed' }, { times: 1 })
+    await expect(store().completeOnboarding({ recordFeedback: true })).rejects.toThrow()
+    expect(reentered).not.toBeNull()
+    await expect(reentered!).rejects.toThrow()
+    const okBefore = (backend.callsTo(Ipc.feedbackRecordUsage) as Array<{ flow?: string; outcome?: string }>).filter(
+      (call) => call.flow === 'setup' && call.outcome === 'ok',
+    )
+    expect(okBefore).toHaveLength(0)
+
+    // Second attempt succeeds with synchronous subscriber re-entry -> exactly 1 completed write and 1 ok telemetry.
+    reentered = null
+    const firstPromise = store().completeOnboarding({ recordFeedback: true })
+    expect(reentered).not.toBeNull()
+    const [first, second] = await Promise.all([firstPromise, reentered!])
+    unsubscribe()
+    expect(first).toBe(true)
+    expect(second).toBe(true)
+    expect(settingsUpdates(backend).filter((call) => call.onboardingState === 'completed')).toHaveLength(2)
+    expect(backend.state.settings.onboardingState).toBe('completed')
+    const okAfter = (backend.callsTo(Ipc.feedbackRecordUsage) as Array<{ flow?: string; outcome?: string }>).filter(
+      (call) => call.flow === 'setup' && call.outcome === 'ok',
+    )
+    expect(okAfter).toHaveLength(1)
   })
 })

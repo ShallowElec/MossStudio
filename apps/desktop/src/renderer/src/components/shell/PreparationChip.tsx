@@ -32,6 +32,8 @@ export function PreparationChip(): React.JSX.Element | null {
   const wasActive = useRef(false)
   const pendingCompletion = useRef(false)
   const checkingRef = useRef(false)
+  const readinessVersionRef = useRef(0)
+  const needsRecheckRef = useRef(false)
   const notReadyRetriesRef = useRef(0)
   const saveRetriesRef = useRef(0)
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -70,6 +72,8 @@ export function PreparationChip(): React.JSX.Element | null {
     if (onboarding === 'completed' || onboarding === 'dismissed') {
       wasActive.current = false
       pendingCompletion.current = false
+      needsRecheckRef.current = false
+      readinessVersionRef.current += 1
       notReadyRetriesRef.current = 0
       saveRetriesRef.current = 0
       lastReadinessRef.current = null
@@ -80,6 +84,8 @@ export function PreparationChip(): React.JSX.Element | null {
     if (active) {
       wasActive.current = true
       pendingCompletion.current = false
+      needsRecheckRef.current = false
+      readinessVersionRef.current += 1
       notReadyRetriesRef.current = 0
       saveRetriesRef.current = 0
       lastReadinessRef.current = null
@@ -90,6 +96,8 @@ export function PreparationChip(): React.JSX.Element | null {
     if (failed || paused) {
       wasActive.current = false
       pendingCompletion.current = false
+      needsRecheckRef.current = false
+      readinessVersionRef.current += 1
       notReadyRetriesRef.current = 0
       saveRetriesRef.current = 0
       lastReadinessRef.current = null
@@ -105,17 +113,30 @@ export function PreparationChip(): React.JSX.Element | null {
     wasActive.current = false
     const inFlight = useApp.getState().onboardingCompleting
     const canComplete = onboarding === 'active' || (onboarding === 'pending' && inFlight)
-    if (!pendingCompletion.current || !canComplete || checkingRef.current) return
+    if (!pendingCompletion.current || !canComplete) return
 
+    // Track readiness changes even while a check is in flight so stale responses are discarded and re-evaluated.
     const prevReadiness = lastReadinessRef.current
     const readinessChanged =
       !prevReadiness || prevReadiness.engine !== engine || prevReadiness.catalog !== catalog || prevReadiness.downloads !== downloads
     if (readinessChanged) {
       lastReadinessRef.current = { engine, catalog, downloads }
+      readinessVersionRef.current += 1
       notReadyRetriesRef.current = 0
+      if (checkingRef.current) {
+        needsRecheckRef.current = true
+        return
+      }
     }
+    if (checkingRef.current) return
     if (!inFlight && saveRetriesRef.current > MAX_SAVE_AUTO_RETRIES) return
 
+    const checkVersion = readinessVersionRef.current
+    const startSnapshot = useApp.getState()
+    const startEngine = startSnapshot.engineReadiness
+    const startCatalog = startSnapshot.catalog
+    const startDownloads = startSnapshot.downloads
+    needsRecheckRef.current = false
     checkingRef.current = true
     clearRetryTimer()
     void (async () => {
@@ -123,8 +144,15 @@ export function PreparationChip(): React.JSX.Element | null {
         if (!useApp.getState().onboardingCompleting) {
           const status = await recheck()
           if (!mountedRef.current || pathnameRef.current.startsWith('/setup')) return
-          const latest = useApp.getState().settings?.onboardingState
-          if (latest !== 'active' && !(latest === 'pending' && useApp.getState().onboardingCompleting)) {
+          const live = useApp.getState()
+          const snapshotChanged = live.engineReadiness !== startEngine || live.catalog !== startCatalog || live.downloads !== startDownloads
+          if (readinessVersionRef.current !== checkVersion || snapshotChanged) {
+            notReadyRetriesRef.current = 0
+            needsRecheckRef.current = true
+            return
+          }
+          const latest = live.settings?.onboardingState
+          if (latest !== 'active' && !(latest === 'pending' && live.onboardingCompleting)) {
             pendingCompletion.current = false
             return
           }
@@ -139,6 +167,7 @@ export function PreparationChip(): React.JSX.Element | null {
         const completed = await completeOnboarding()
         if (!mountedRef.current) return
         pendingCompletion.current = false
+        needsRecheckRef.current = false
         notReadyRetriesRef.current = 0
         saveRetriesRef.current = 0
         setCompletionError(null)
@@ -155,6 +184,10 @@ export function PreparationChip(): React.JSX.Element | null {
         }
       } finally {
         checkingRef.current = false
+        if (needsRecheckRef.current && mountedRef.current && !pathnameRef.current.startsWith('/setup')) {
+          needsRecheckRef.current = false
+          setRetryTick((count) => count + 1)
+        }
       }
     })()
   }, [

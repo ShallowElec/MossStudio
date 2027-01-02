@@ -304,6 +304,8 @@ export function SetupPage(): React.JSX.Element {
   const sawRunning = useRef(false)
   if (running) sawRunning.current = true
   const finishing = useRef(false)
+  const pendingSuccessToast = useRef(false)
+  const announcedSuccess = useRef(false)
   const lastFinishSignal = useRef<{ engine: typeof engine; catalog: typeof catalog; attempt: number } | null>(null)
   const retryFinish = useCallback(() => {
     autoFinishFailuresRef.current = 0
@@ -315,10 +317,21 @@ export function SetupPage(): React.JSX.Element {
     if (view.phase !== 'done') {
       autoFinishFailuresRef.current = 0
       lastFinishSignal.current = null
+      pendingSuccessToast.current = false
+      announcedSuccess.current = false
       setFinishError(null)
       return
     }
     if (finishing.current || leaving || leavingRef.current) return
+    if (settings?.onboardingState === 'completed') {
+      if (!announcedSuccess.current && pendingSuccessToast.current) {
+        announcedSuccess.current = true
+        pendingSuccessToast.current = false
+        toast.push('模型准备好了，可以生成了', 'success')
+      }
+      void navigate('/home', { replace: true })
+      return
+    }
     const prev = lastFinishSignal.current
     const signalChanged = !prev || prev.engine !== engine || prev.catalog !== catalog || prev.attempt !== finishAttempt
     if (!signalChanged) return
@@ -327,21 +340,37 @@ export function SetupPage(): React.JSX.Element {
     finishing.current = true
     void completeOnboarding({ recordFeedback: true })
       .then((completed) => {
-        if (!mountedRef.current || leavingRef.current) return
+        finishing.current = false
+        if (!mountedRef.current) return
+        if (leavingRef.current) {
+          // Deferred while leave() is in flight: if leave() rejects, re-evaluating this effect finishes navigation.
+          lastFinishSignal.current = null
+          if (completed && sawRunning.current) pendingSuccessToast.current = true
+          return
+        }
         autoFinishFailuresRef.current = 0
         setFinishError(null)
-        if (completed && sawRunning.current) toast.push('模型准备好了，可以生成了', 'success')
+        if (!announcedSuccess.current && (completed || pendingSuccessToast.current) && sawRunning.current) {
+          announcedSuccess.current = true
+          pendingSuccessToast.current = false
+          toast.push('模型准备好了，可以生成了', 'success')
+        }
         void navigate('/home', { replace: true })
       })
       .catch((error: unknown) => {
         finishing.current = false
+        if (!mountedRef.current) return
+        if (leavingRef.current) {
+          // Suppressed during leave(); clear lastFinishSignal so a failed leave() immediately retries cleanly.
+          lastFinishSignal.current = null
+          return
+        }
         autoFinishFailuresRef.current += 1
-        if (!mountedRef.current || leavingRef.current) return
         const text = errorText(error)
         setFinishError(text)
         toast.push(text, 'error')
       })
-  }, [view.phase, leaving, engine, catalog, finishAttempt, completeOnboarding, navigate, toast])
+  }, [view.phase, leaving, settings?.onboardingState, engine, catalog, finishAttempt, completeOnboarding, navigate, toast])
 
   const lastFailedStepId = useRef<string | null>(null)
   useEffect(() => {
